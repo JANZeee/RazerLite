@@ -1,6 +1,6 @@
 # 本机 USB 型号识别记录
 
-RazerLite 根据 macOS 发布的 HID 属性识别下列键盘。所有接口须来自非虚拟 USB 设备，VID 为 `1532`，PID 与产品名均符合对应条目，且至少一个接口包含键盘 Usage `01:06`。产品名匹配仅忽略大小写和首尾空白。型号记录只影响分类和展示，私有查询与写入由独立的适配器决定。
+RazerLite 根据 macOS 发布的 HID 属性识别下列键盘。所有接口须来自非虚拟 USB 设备，VID 为 `1532`，PID 与产品名均符合对应条目，且至少一个接口包含键盘 Usage `01:06`。产品名匹配仅忽略大小写和首尾空白。型号记录帮助核对身份。私有查询与写入还需通过独立的适配器检查。
 
 ## Razer Huntsman Signature Edition · 1532:02D8
 
@@ -13,7 +13,7 @@ RazerLite 根据 macOS 发布的 HID 属性识别下列键盘。所有接口须�
 | 3 | `0C:01` | 消费者控制，Feature 90 字节 |
 | 5 | `FF00:00` | 厂商自定义，Input 和 Output 各 64 字节 |
 
-`bcdDevice` 和 `VersionNumber` 均为 `0x0101`。尚未查询固件版本。上述长度无法确定控制指令、区域或响应格式，不能据此沿用 Reclusa 的适配器。RazerLite 仅对该型号提供系统属性读取，未启用灯光、回报率、按键、触发行程或板载配置的私有查询与写入。
+`bcdDevice` 和 `VersionNumber` 均为 `0x0101`。尚未查询固件版本。上述长度无法确定控制指令、区域或响应格式，不能据此沿用 Reclusa 的适配器。0.17.0 已根据官方 728 模块加入[手动试读亮度](PHASE017_HUNTSMAN.md)。本次未连接此型号，3 号接口的描述符布局与真实响应均待核对。没有开放调光、回报率、按键、触发行程或板载配置修改。
 
 - [雷蛇官方产品支持页（RZ03-0551）](https://mysupport.razer.com/app/answers/detail/a_id/20362)列出 Chroma RGB 和最高 8000 Hz 回报率。实际回报率尚未读取。[Synapse Web 发布说明](https://insider.razer.com/synapse-web-68/27-january-2026-beta-synapse-web-85964)确认网页版支持此型号。这里的 VID、PID 和接口信息取自本机枚举。
 - [EasyRazer 支持表](https://github.com/janeblower/easyrazer/blob/master/docs/en/supported.md)列出 `1532:02D8`，其中灯光和模拟触发等实现标记为未经真机验证。[OpenRazer 固定版本的键盘目录](https://github.com/openrazer/openrazer/blob/477f4d6d3ab7e9deb6310d5bd3742560c5cbe80d/driver/razerkbd_driver.h)未收录该 PID。

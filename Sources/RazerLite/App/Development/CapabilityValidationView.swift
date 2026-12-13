@@ -18,15 +18,9 @@ struct CapabilityValidationView: View {
                     await session.load(scenario)
                     try session.manager.snapshotData().write(to: directory.appendingPathComponent("\(scenario.rawValue).json"))
                     for (name, scheme) in [("light", ColorScheme.light), ("dark", .dark)] {
-                        let theme = RazerTheme(scheme: scheme)
                         if scenario == .mixedBrands {
                             for device in session.manager.devices {
-                                let view = VStack(alignment: .leading, spacing: 14) {
-                                    Label("模拟数据", systemImage: "testtube.2").font(.caption).foregroundStyle(.orange)
-                                    DevicePageContent(device: device, logs: [], state: DeviceDetailState(),
-                                        dpiManager: session.manager, profiles: session.profiles)
-                                }.padding(28).frame(width: 704).background(theme.canvas).environment(\.colorScheme, scheme)
-                                try renderNative(view, scheme: scheme, at: directory.appendingPathComponent("mixed-\(device.kind.rawValue)-\(name).png"))
+                                try renderOverview(device, scheme: scheme, at: directory.appendingPathComponent("mixed-\(device.kind.rawValue)-\(name).png"))
                             }
                             continue
                         }
@@ -36,8 +30,21 @@ struct CapabilityValidationView: View {
                                 Label("模拟数据 · \(device.product)", systemImage: "testtube.2").font(.headline).foregroundStyle(.orange)
                                 PreviousReadingsView(assessment: assessment)
                                 SurfaceCard { DeviceCapabilitiesView(assessment: assessment) }
-                            }.padding(24).frame(width: 700).background(theme.canvas).environment(\.colorScheme, scheme)
+                            }.padding(24).frame(width: 700).background(RazerTheme(scheme: scheme).canvas).environment(\.colorScheme, scheme)
                             try render(view, at: directory.appendingPathComponent("\(scenario.rawValue)-\(name).png"))
+                        }
+                    }
+                    if scenario == .mixedBrands {
+                        // Exercise the manual read with the isolated scenario's synthetic service only.
+                        guard let keyboard = session.manager.devices.first(where: \.hasHuntsmanShortcuts),
+                              session.manager.keyboardBrightnessReadouts[keyboard.id] == nil,
+                              KeyboardBrightnessReadService.canRead(keyboard) else { throw CocoaError(.coderInvalidValue) }
+                        await session.manager.readKeyboardBrightness(for: keyboard.id)
+                        guard session.manager.keyboardBrightnessReadouts[keyboard.id]?.hasValue == true else {
+                            throw CocoaError(.coderInvalidValue)
+                        }
+                        for (name, scheme) in [("light", ColorScheme.light), ("dark", .dark)] {
+                            try renderOverview(keyboard, scheme: scheme, at: directory.appendingPathComponent("mixed-keyboard-read-\(name).png"))
                         }
                     }
                 }
@@ -49,6 +56,15 @@ struct CapabilityValidationView: View {
             session.manager.stop()
             NSApp.terminate(nil)
         }
+    }
+
+    @MainActor private func renderOverview(_ device: DeviceInfo, scheme: ColorScheme, at url: URL) throws {
+        let view = VStack(alignment: .leading, spacing: 14) {
+            Label("模拟数据", systemImage: "testtube.2").font(.caption).foregroundStyle(.orange)
+            DevicePageContent(device: device, logs: [], state: DeviceDetailState(),
+                dpiManager: session.manager, profiles: session.profiles)
+        }.padding(28).frame(width: 704).background(RazerTheme(scheme: scheme).canvas).environment(\.colorScheme, scheme)
+        try renderNative(view, scheme: scheme, at: url)
     }
 
     // ImageRenderer draws a placeholder for AppKit-backed buttons and links.

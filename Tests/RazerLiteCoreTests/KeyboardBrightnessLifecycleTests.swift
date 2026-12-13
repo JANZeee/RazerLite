@@ -15,7 +15,7 @@ private enum BrightnessLifecycleFixture {
         }
     }
     static func reading(_ device: DeviceInfo, raw: UInt8 = 255, region: UInt8 = 5) -> KeyboardBrightnessReading {
-        .init(deviceID: device.id, interfaceID: ReclusaLightingAdapter.controlInterface(in: device)?.id,
+        .init(deviceID: device.id, interfaceID: KeyboardBrightnessReadRoute.resolve(device)?.interface.id,
             profileID: 1, regionID: region, rawBrightness: raw,
             percent: ReclusaBrightnessProtocol.percent(raw), issue: nil, readAt: .now)
     }
@@ -97,6 +97,37 @@ private actor HeldBrightnessController: KeyboardBrightnessControlling {
 }
 
 @MainActor struct KeyboardBrightnessLifecycleTests {
+    @Test func huntsmanDropsStaleValueEvenWhenOnlyASiblingIsReplaced() async throws {
+        let fixture = HuntsmanBrightnessFixtures()
+        let discovery = BrightnessLifecycleDiscovery()
+        discovery.interfaces = fixture.device().interfaces
+        let reader = HeldBrightnessReader()
+        let manager = DeviceManager(discovery: discovery, brightnessReader: reader)
+        manager.start()
+        defer { manager.stop() }
+        let keyboard = try #require(manager.devices.first)
+        #expect(manager.batteryTargets.isEmpty)
+        for inFlight in [false, true] {
+            let task = Task { await manager.readKeyboardBrightness(for: keyboard.id) }
+            await reader.waitForRead()
+            if !inFlight {
+                await reader.finish()
+                await task.value
+                #expect(manager.keyboardBrightnessReadouts[keyboard.id]?.hasValue == true)
+            }
+            discovery.interfaces = try fixture.modified(["id": inFlight ? 99 : 98], number: 1).interfaces
+            discovery.refresh()
+            #expect(manager.keyboardBrightnessReadouts.isEmpty)
+            if inFlight {
+                #expect(manager.isDeviceBusy(keyboard.id))
+                await reader.finish()
+                await task.value
+                #expect(!manager.isDeviceBusy(keyboard.id))
+                #expect(manager.keyboardBrightnessReadouts.isEmpty)
+            }
+        }
+    }
+
     @Test func malformedOrForeignReadPublishesFailureWithoutSuccessLog() async throws {
         for foreign in [true, false] {
             let manager = DeviceManager(discovery: BrightnessLifecycleDiscovery(),

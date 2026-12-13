@@ -19,6 +19,15 @@ private struct SummaryMouseReader: MouseStatusReading {
     }
 }
 
+private actor MenuBatteryReader: BatteryReadingService {
+    private(set) var calls = 0
+    func read(_ device: DeviceInfo) async -> BatteryReading {
+        calls += 1
+        return .init(deviceID: device.id, interfaceIDs: device.interfaces.map(\.id).sorted(),
+                     backend: .viperV4USB, percent: 42, acquiredAt: .now, source: .device, issue: nil)
+    }
+}
+
 private actor SummaryBatteryReader: BatteryReadingService {
     private var continuation: CheckedContinuation<BatteryReading, Never>?
     private var waiter: CheckedContinuation<Void, Never>?
@@ -51,6 +60,44 @@ struct BatterySummaryLifecycleTests {
             usbInterfaceNumber: 0, usbDeviceRelease: 0x0101, primaryUsagePage: 1, primaryUsage: 2,
             usages: [], maxInputReportSize: 8, maxOutputReportSize: 0, maxFeatureReportSize: 0,
             registryClass: "Fixture", observedDrivers: [], isVirtual: false)
+    }
+
+    @Test func capturedActionsCannotReadAnIdenticalReconnectionOrReplaceItsNewReading() async throws {
+        let discovery = SummaryDiscovery(), reader = MenuBatteryReader()
+        let manager = DeviceManager(discovery: discovery, batteryReader: reader)
+        manager.start()
+        defer { manager.stop() }
+        let device = try #require(manager.devices.first)
+        let old = try #require(manager.batteryTarget(for: device))
+        discovery.interfaces = []
+        discovery.refresh()
+        discovery.interfaces = device.interfaces
+        discovery.refresh()
+        let current = try #require(manager.batteryTarget(for: device))
+        #expect(manager.devices == [device] && current.sessionID != old.sessionID)
+        #expect(await manager.readBattery(for: device, target: current, origin: .automatic) == nil)
+        #expect(await manager.readBattery(for: device, target: current)?.percent == 42)
+        let latest = manager.batterySummary(for: device)
+        #expect(await manager.readBattery(for: device, target: old) == nil)
+        #expect(manager.batterySummary(for: device) == latest)
+        #expect(await reader.calls == 1)
+    }
+
+    @Test func capturedActionsRequireAllDisplayedInterfacesEvenWithTheSameController() async throws {
+        let discovery = SummaryDiscovery(), reader = MenuBatteryReader()
+        let manager = DeviceManager(discovery: discovery, batteryReader: reader)
+        manager.start()
+        defer { manager.stop() }
+        let device = try #require(manager.devices.first)
+        let target = try #require(manager.batteryTarget(for: device))
+        discovery.interfaces.append(inputInterface())
+        discovery.refresh()
+        let current = try #require(manager.devices.first)
+        #expect(device != current && manager.batteryTarget(for: current) == target)
+        #expect(await manager.readBattery(for: device, target: target) == nil)
+        #expect(await reader.calls == 0)
+        #expect(await manager.readBattery(for: current, target: target)?.percent == 42)
+        #expect(await reader.calls == 1)
     }
 
     private func expectRejected(_ manager: DeviceManager, device: DeviceInfo, oldDPI: MouseDPIState?) throws {

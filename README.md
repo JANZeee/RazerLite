@@ -1,8 +1,8 @@
 # RazerLite（未完成）
 
-原生 SwiftUI 菜单栏应用，本地管理 macOS 上的雷蛇外设。当前为 **0.16.0 跨品牌键鼠发现与键盘灯光快捷键**。无需账号、云服务或第三方运行时。
+原生 SwiftUI 菜单栏应用，本地管理 macOS 上的雷蛇外设。当前为 **0.17.0 Huntsman 亮度试读与电量可靠性改进**。无需账号、云服务或第三方运行时。
 
-[长期目标与下一步](docs/NEXT_DEVELOPMENT_PLAN.md) · [本版验证记录](docs/PHASE016_EXTERNAL_INPUTS.md) · [独立 WebHID 开发工具](tools/webhid/README.md)
+[长期目标与下一步](docs/NEXT_DEVELOPMENT_PLAN.md) · [本版验证记录](docs/PHASE017_HUNTSMAN.md) · [独立 WebHID 开发工具](tools/webhid/README.md)
 
 | 范围 | 当前能力与验证边界 |
 | --- | --- |
@@ -13,7 +13,7 @@
 | 设备发现 | 枚举系统可见的 Razer HID、聚合接口、监听热插拔；USB VID `1532`，蓝牙侧 `068E` 仅接受 Bluetooth/BLE transport。未知 PID 正常展示；273 条型号目录仅供参考，不代表私有功能已支持。 |
 | 其他品牌键鼠 | 默认关闭。在「设置 → 通用」启用「显示其他品牌的外接键鼠」。USB 显示匹配的接口，蓝牙可按需尝试读取 macOS 系统电量。未开放厂商私有功能，尚待其他品牌真机验证。 |
 | Viper V4 Pro `1532:00E6` USB | 电量、X/Y DPI、全部 DPI 档位与配置回报率曾在本机读回；一次明确授权的第 3 档 2800/2800 写入已验证。充电查询已在本机返回“未充电”；充电中与状态切换待验收。不同固件与连接方式不自动继承兼容性。 |
-| Huntsman Signature Edition `1532:02D8` USB | 根据本机五个 HID 接口识别为一把键盘。在总览查看调光与灯效硬件快捷键，可手动打开[雷云网页版](https://synapse.razer.com/dashboard/)。应用内灯光、回报率和按键配置待适配。 |
+| Huntsman Signature Edition `1532:02D8` USB | 总览提供实体调光与灯效快捷键。五个接口、版本属性与描述符全部匹配后，可手动试读配置 1 的亮度。仅通过模拟测试，待真机验证。应用内调光、回报率与按键配置尚未开放。 |
 | BlackWidow V4 Low-profile TKL `1532:02D2` USB | 电量和充电为独立试验适配，模拟协议测试通过，真实 macOS 查询待验证。 |
 | Reclusa Mini 65% `1532:02F5` USB 接收器 | 亮度调节已在本机验证：安装版完成 100% → 50% 配置读回，独立 CLI 确认 raw 127；用户已确认实际灯光变化。0.13.0 改为实时滑块，合并连续请求并保留最终值；新增电量、充电及回报率查询，设置开放 125/250/500/1000 Hz。本机已只读取得 15% 电量、未充电及 1000 Hz 配置；回报率写入待真机验收。0% 关闭、断电保存和其他连接方式不继承支持。 |
 | 蓝牙系统电量 | 优先同节点 HID 属性，缺失时按地址、VID/PID 精确关联一次有时限的系统快照；`BSK MOBILE 068E:00D5` 曾读到 100%。显示系统缓存及应用取得时间，不保存地址或原始快照。 |
@@ -24,9 +24,9 @@
 | 安装与登录启动 | 固定安装脚本校验签名/版本类型，更新失败尝试恢复旧包，并发和运行中覆盖被拒绝。首次安装及启动已本机验证。macOS 13+ `SMAppService` 只在用户操作时注册；登录重启及 Developer ID 分发仍待验收。 |
 | 尚未实现 | RGB 颜色与动态灯效、固件查询、按键映射、宏、板载档案和自动应用。 |
 
-发现服务、属性刷新和热插拔只读系统属性；菜单展开不查询设备。打开已适配键盘的总览或设置页，或 Viper 的性能页，会按需读取缺少的状态，并等待旧操作结束；没有后台电量轮询。查询只共享打开白名单中的控制接口。亮度拖动即应用，每次有限频、单次许可和读回；DPI 与回报率仍需明确确认。不独占外设、不捕获输入。
+发现服务、属性刷新和热插拔只读系统属性；菜单展开不查询设备。打开 Reclusa 的总览或设置页，或 Viper 的性能页，会按需读取缺少的状态，并等待旧操作结束；没有后台电量轮询。查询只共享打开白名单中的控制接口。Huntsman 只在点击“读取亮度”时试读。Reclusa 亮度拖动即应用，每次有限频、单次许可和读回；DPI 与回报率仍需明确确认。不独占外设、不捕获输入。
 
-0.16.0 通过 326 项 Swift 测试、8 项独立网页测试、13 项隔离安装测试和 CLI 被动枚举检查，见[本版验证记录](docs/PHASE016_EXTERNAL_INPUTS.md)。
+0.17.0 通过 344 项 Swift 测试、8 项网页诊断工具测试、13 项隔离安装测试、CLI 参数和被动枚举检查。详见[本版验证记录](docs/PHASE017_HUNTSMAN.md)及[上一版跨品牌发现记录](docs/PHASE016_EXTERNAL_INPUTS.md)。
 
 0.15.0 通过 318 项核心测试及 13 项隔离安装测试，见[多设备总览与验证记录](docs/PHASE015_DASHBOARD.md)。
 
@@ -103,6 +103,9 @@ open build/RazerLite.app
 
 # 02F5 USB 接收器：只读灯区与配置通道 1 亮度，不改变灯光。
 ./build/razerlite-probe --read-keyboard-brightness > build/keyboard-brightness.json
+
+# 02D8 USB 有线键盘，实验性手动亮度查询。先核对本次枚举的设备 ID。
+# ./build/razerlite-probe --read-huntsman-brightness --device-id usb-<ID>
 
 # 多台匹配鼠标时，使用本次枚举的 ID 指定其中一台（ID 随重连变化）。
 # ./build/razerlite-probe --read-mouse --device-id usb-<ID>

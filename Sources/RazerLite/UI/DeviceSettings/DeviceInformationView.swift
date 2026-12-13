@@ -58,7 +58,7 @@ struct DeviceInformationView: View {
             SurfaceCard {
                 DisclosureGroup("HID 接口 · \(device.interfaces.count)") {
                     VStack(alignment: .leading, spacing: 14) {
-                        Text("下列版本属性不等同于已验证的固件版本。报文长度来自系统属性；只有手动状态查询才收发指定 Feature Report。")
+                        Text("版本属性不能确认固件版本。报文布局来自系统描述符，长度不含编号。展开此处不会查询设备。")
                             .font(.system(size: 10)).foregroundStyle(.secondary)
                         ForEach(device.interfaces) { interface in
                             SurfaceCard {
@@ -71,6 +71,7 @@ struct DeviceInformationView: View {
                                     }
                                     field("Usage page / usage", "\(hexID(interface.primaryUsagePage)) / \(hexID(interface.primaryUsage))")
                                     field("Input / Output / Feature", "\(size(interface.maxInputReportSize)) / \(size(interface.maxOutputReportSize)) / \(size(interface.maxFeatureReportSize)) 字节")
+                                    field("报文布局", reportSummary(interface.reportLayout))
                                     field("VersionNumber / bcdDevice", "\(hexID(interface.versionNumber)) / \(hexID(interface.usbDeviceRelease))")
                                     field("Location ID", hexID(interface.locationID, width: 8))
                                     field("USB 父设备", interface.usbDeviceID.map { String(format: "0x%llX", $0) } ?? "未发布")
@@ -105,6 +106,18 @@ struct DeviceInformationView: View {
         }.font(.system(size: 11))
     }
     private func size(_ value: Int?) -> String { value.map(String.init) ?? "未知" }
+
+    private func reportSummary(_ layout: HIDReportLayout?) -> String {
+        guard let reports = layout?.reports, !reports.isEmpty else { return "未取得可解析的描述符" }
+        let limit = 8
+        var lines = reports.prefix(limit).map { report in
+            let identifier = report.reportID == 0 ? "无编号" : "ID \(report.reportID)"
+            let length = report.bitCount.isMultiple(of: 8) ? "\(report.bitCount / 8) B" : "\(report.bitCount) 位"
+            return "\(report.kind.rawValue.capitalized) · \(identifier) · \(length)"
+        }
+        if reports.count > limit { lines.append("另有 \(reports.count - limit) 项") }
+        return lines.joined(separator: "\n")
+    }
 }
 
 struct DeviceCapabilitiesView: View {

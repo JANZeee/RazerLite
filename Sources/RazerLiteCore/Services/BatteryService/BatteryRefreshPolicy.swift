@@ -46,7 +46,10 @@ struct BatteryRefreshPolicy {
         self.interval = Double(interval.rawValue)
         let old = entries
         entries = Dictionary(uniqueKeysWithValues: targets.map { target in
-            if !reset, let entry = old[target.deviceID], entry.target == target { return (target.deviceID, entry) }
+            // Changing the timer must never clear a permission or protocol failure.
+            if let entry = old[target.deviceID], entry.target == target, !reset || entry.blocked {
+                return (target.deviceID, entry)
+            }
             return (target.deviceID, Entry(target: target, due: now + cadence(target)))
         })
     }
@@ -84,7 +87,7 @@ struct BatteryRefreshPolicy {
         }
         if let failure {
             entry.failures = min(entry.failures + 1, 5)
-            entry.blocked = [.permissionDenied, .unsupported, .protocolMismatch, .invalidData, .unavailable].contains(failure)
+            entry.blocked = entry.blocked || [.permissionDenied, .unsupported, .protocolMismatch, .invalidData, .unavailable].contains(failure)
         } else { entry.failures = 0; entry.blocked = false }
         let delay = min(cadence(target) * pow(2, Double(entry.failures)), 3600)
         entry.due = now + delay

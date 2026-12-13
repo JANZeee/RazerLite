@@ -31,7 +31,7 @@ struct ReclusaBrightnessFixtures {
     func brightness(_ raw: UInt8) -> [UInt8] { response(0x84, payload: [1, 5, raw]) }
 }
 
-private final class ReclusaReadAudit: @unchecked Sendable {
+final class ReclusaReadAudit: @unchecked Sendable {
     private let lock = NSLock()
     private var frames: [[UInt8]] = []
     private var opens = 0
@@ -48,7 +48,7 @@ private final class ReclusaReadAudit: @unchecked Sendable {
     }
 }
 
-private final class ReclusaReadTransport: HIDFeatureTransport {
+final class ReclusaReadTransport: HIDFeatureTransport {
     private var replies: [[UInt8]]
     private let audit: ReclusaReadAudit
     private let failsSend: Bool
@@ -82,12 +82,12 @@ struct ReclusaBrightnessTests {
         var regions = [UInt8](repeating: 0, count: 90)
         regions.replaceSubrange(0..<8, with: [0, 0x80, 0, 0, 0, 80, 0x0F, 0x80])
         regions[88] = 0xDF
-        #expect(ReclusaBrightnessProtocol.regionsRequest() == regions)
+        #expect(ChromaBrightnessQuery.regionsRequest(transaction: 0x80) == regions)
         var brightness = [UInt8](repeating: 0, count: 90)
         brightness.replaceSubrange(0..<11, with: [0, 0x81, 0, 0, 0, 3, 0x0F, 0x84, 1, 5, 0])
         brightness[88] = 0x8C
-        #expect(try ReclusaBrightnessProtocol.brightnessRequest(regionID: 5) == brightness)
-        #expect(throws: DeviceQueryError.self) { try ReclusaBrightnessProtocol.brightnessRequest(regionID: 0) }
+        #expect(try ChromaBrightnessQuery.brightnessRequest(regionID: 5, transaction: 0x81) == brightness)
+        #expect(throws: DeviceQueryError.self) { try ChromaBrightnessQuery.brightnessRequest(regionID: 0, transaction: 0x81) }
     }
 
     @Test func exactIdentityAndUniqueInterfaceAreRequiredBeforeOpeningTransport() async throws {

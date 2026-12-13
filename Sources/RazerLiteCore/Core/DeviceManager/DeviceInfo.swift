@@ -29,6 +29,8 @@ public struct HIDInterface: Codable, Equatable, Identifiable, Sendable {
     public let isVirtual: Bool
     /// May be absent on external devices and in older diagnostic exports.
     public internal(set) var isBuiltIn: Bool? = nil
+    /// Only the parsed field sizes and IDs. Absent on unsupported descriptors and old exports.
+    public internal(set) var reportLayout: HIDReportLayout? = nil
 
     /// 068E is Razer's Bluetooth SIG identifier, not its USB VID.
     /// Keep the transport qualifier: USB 068E belongs to a different vendor.

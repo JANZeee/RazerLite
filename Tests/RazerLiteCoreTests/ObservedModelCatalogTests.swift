@@ -37,7 +37,7 @@ struct ObservedModelCatalogTests {
         #expect(decoded.adapterAssessments?[device.id]?.sourceURL == AdapterManifestCatalog.reclusaLighting.sources.first?.url)
     }
 
-    @Test func huntsmanCompositeHasOnlyPassiveDiscoveryDespiteFeatureInterface() throws {
+    @Test func huntsmanWithoutLayoutRemainsPassiveDespiteFeatureInterface() throws {
         let name = "Razer Huntsman Signature Edition"
         func observed(_ number: UInt64, page: Int, usage: Int, feature: Int? = nil, io: Int? = nil) -> HIDInterface {
             .init(id: number, vendorID: 0x1532, productID: 0x02D8, product: name, manufacturer: nil,
@@ -58,12 +58,13 @@ struct ObservedModelCatalogTests {
         #expect(device.modelReference?.source == .localObservation)
         #expect(RazerModelCatalog.lookup(vendorID: 0x1532, productID: 0x02D8) == nil)
         #expect(DeviceReadRegistry.backends(for: device).isEmpty)
-        #expect(AdapterManifestCatalog.manifest(for: device) == nil)
+        #expect(AdapterManifestCatalog.manifest(for: device) == AdapterManifestCatalog.huntsman)
+        #expect(!KeyboardBrightnessReadService.canRead(device))
         #expect(!ReclusaBrightnessReadService.canRead(device))
         #expect(PollingRateReadService.controlInterface(in: device) == nil)
         let assessment = AdapterCatalog.assess(device)
         #expect(!assessment.interfaceMatched)
-        #expect(assessment.sourceURL?.lastPathComponent == "OBSERVED_MODELS.md")
+        #expect(assessment.sourceURL == AdapterManifestCatalog.huntsman.sources.first?.url)
         #expect(assessment.capabilities.filter(\.routeAvailable).map(\.id) == ["discovery"])
     }
 

@@ -19,6 +19,9 @@ enum HIDPropertyReader {
                       let usage = pair[kIOHIDDeviceUsageKey] as? Int else { return nil }
                 return HIDUsage(page: page, usage: usage)
             }
+        // Only use properties already published by macOS. Nothing is opened or queried.
+        let layout = (IOHIDDeviceGetProperty(device, kIOHIDReportDescriptorKey as CFString) as? Data)
+            .flatMap { $0.count <= 65_535 ? HIDReportLayout.parse(Array($0)) : nil }
         let drivers = driverNames(service)
         return HIDInterface(id: id, vendorID: number(kIOHIDVendorIDKey), productID: number(kIOHIDProductIDKey),
                             product: product, manufacturer: string(kIOHIDManufacturerKey), transport: string(kIOHIDTransportKey),
@@ -30,7 +33,23 @@ enum HIDPropertyReader {
                             maxOutputReportSize: number(kIOHIDMaxOutputReportSizeKey),
                             maxFeatureReportSize: number(kIOHIDMaxFeatureReportSizeKey), registryClass: className,
                             observedDrivers: drivers, isVirtual: virtual,
-                            isBuiltIn: number(kIOHIDBuiltInKey).map { $0 != 0 })
+                            isBuiltIn: number(kIOHIDBuiltInKey).map { $0 != 0 }, reportLayout: layout)
+    }
+
+    /// A topology-bound manual read can be queued behind other I/O. Rebuild the USB
+    /// group from system attributes on the worker immediately before each query.
+    /// This manager never opens devices, watches events or reads input.
+    static func matchesCurrentUSBGroup(_ expected: DeviceInfo) -> Bool {
+        guard let vendor = expected.vendorID, let parent = expected.interfaces.first?.usbDeviceID else { return false }
+        let manager = IOHIDManagerCreate(kCFAllocatorDefault, IOHIDManagerOptions.independentDevices.rawValue)
+        IOHIDManagerSetDeviceMatching(manager, [kIOHIDVendorIDKey: vendor] as CFDictionary)
+        guard let devices = IOHIDManagerCopyDevices(manager) as? Set<IOHIDDevice> else { return false }
+        let interfaces = devices.compactMap { device -> HIDInterface? in
+            let service = IOHIDDeviceGetService(device)
+            guard service != 0, usbAncestors(service).deviceID == parent else { return nil }
+            return read(device)
+        }
+        return DeviceInfo.group(interfaces) == [expected]
     }
 
     static func registryID(_ service: io_registry_entry_t) -> UInt64? {

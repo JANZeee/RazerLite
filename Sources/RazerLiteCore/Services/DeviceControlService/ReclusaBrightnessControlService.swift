@@ -47,7 +47,7 @@ public final class ReclusaBrightnessControlService: KeyboardBrightnessControllin
         self.factory = factory; self.wait = wait
     }
 
-    public static func canControl(_ device: DeviceInfo) -> Bool { ReclusaBrightnessReadService.canRead(device) }
+    public static func canControl(_ device: DeviceInfo) -> Bool { ReclusaLightingAdapter.controlInterface(in: device) != nil }
 
     public func prepare(_ device: DeviceInfo, percent: Int) async throws -> KeyboardBrightnessPlan {
         let target = try ReclusaBrightnessProtocol.raw(forPercent: percent)

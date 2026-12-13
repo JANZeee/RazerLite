@@ -164,14 +164,15 @@ public final class OfflineScenarioSession: ObservableObject {
     private static func interfaces(for scenario: OfflineScenario, revision: UInt64) -> [HIDInterface] {
         let base: UInt64 = 9_000_000 + revision * 100
         func interface(_ offset: UInt64, pid: Int, name: String, number: Int, page: Int, usage: Int,
-                       input: Int, feature: Int, bluetooth: Bool = false, otherVendor: Int? = nil) -> HIDInterface {
+                       input: Int, feature: Int, bluetooth: Bool = false, otherVendor: Int? = nil,
+                       output: Int = 0, version: Int? = nil, layout: HIDReportLayout? = nil) -> HIDInterface {
             HIDInterface(id: base + offset, vendorID: otherVendor ?? (bluetooth ? 0x068E : 0x1532), productID: pid,
                 product: name, manufacturer: otherVendor == nil ? "模拟 Razer" : "模拟厂商", transport: bluetooth ? "Bluetooth Low Energy" : "USB",
-                locationID: nil, versionNumber: nil, usbDeviceID: bluetooth ? nil : base + offset / 10,
-                usbInterfaceNumber: bluetooth ? nil : number, usbDeviceRelease: nil,
+                locationID: nil, versionNumber: version, usbDeviceID: bluetooth ? nil : base + offset / 10,
+                usbInterfaceNumber: bluetooth ? nil : number, usbDeviceRelease: version,
                 primaryUsagePage: page, primaryUsage: usage, usages: [HIDUsage(page: page, usage: usage)],
-                maxInputReportSize: input, maxOutputReportSize: 0, maxFeatureReportSize: feature,
-                registryClass: "OfflineFixture", observedDrivers: [], isVirtual: false)
+                maxInputReportSize: input, maxOutputReportSize: output, maxFeatureReportSize: feature,
+                registryClass: "OfflineFixture", observedDrivers: [], isVirtual: false, reportLayout: layout)
         }
         func mouse(_ offset: UInt64) -> HIDInterface {
             interface(offset, pid: 0x00E6, name: "Razer Viper V4 Pro", number: 3, page: 12, usage: 1, input: 0, feature: 90)
@@ -180,8 +181,22 @@ public final class OfflineScenarioSession: ObservableObject {
         case .empty: return []
         case .desktop: return interfaces(for: .keyboardLighting, revision: revision) + [mouse(30)]
         case .mixedBrands:
+            // Hypothetical matching descriptor for offline UI coverage only.
+            let layout = HIDReportLayout.parse([
+                0x05, 0x0C, 0x09, 0x01, 0xA1, 0x01, 0x06, 0x00, 0xFF, 0x09, 0x02,
+                0x15, 0x00, 0x25, 0x01, 0x75, 0x08, 0x95, 0x5A, 0xB1, 0x02, 0xC0
+            ])
+            func huntsman(_ number: Int, page: Int, usage: Int, input: Int, output: Int = 0) -> HIDInterface {
+                interface(10 + UInt64(number), pid: 0x02D8, name: "Razer Huntsman Signature Edition",
+                          number: number, page: page, usage: usage, input: input, feature: number == 3 ? 90 : 0,
+                          output: output, version: 0x0101, layout: number == 3 ? layout : nil)
+            }
             return [
-                interface(10, pid: 0x02D8, name: "Razer Huntsman Signature Edition", number: 0, page: 1, usage: 6, input: 8, feature: 0),
+                huntsman(0, page: 1, usage: 6, input: 8),
+                huntsman(1, page: 1, usage: 6, input: 8),
+                huntsman(2, page: 1, usage: 2, input: 8),
+                huntsman(3, page: 0x0C, usage: 1, input: 0),
+                huntsman(5, page: 0xFF00, usage: 0, input: 64, output: 64),
                 interface(20, pid: 0x00E6, name: "无线鼠标", number: 0, page: 1, usage: 2, input: 8, feature: 0, bluetooth: true, otherVendor: 0x1234)
             ]
         case .keyboard:
@@ -270,25 +285,29 @@ actor OfflineServices {
     func readBrightness(_ device: DeviceInfo) async -> KeyboardBrightnessReading {
         _ = await read(device, operation: "brightness")
         let raw = brightnessByDevice[device.id] ?? 153
-        return .init(deviceID: device.id, interfaceID: ReclusaLightingAdapter.controlInterface(in: device)?.id,
+        return .init(deviceID: device.id, interfaceID: KeyboardBrightnessReadRoute.resolve(device)?.interface.id,
             profileID: 1, regionID: 5, rawBrightness: raw, percent: ReclusaBrightnessProtocol.percent(raw), issue: nil, readAt: .now)
     }
     func setLiveBrightness(_ device: DeviceInfo, percent: Int, permit: LiveBrightnessPermit) async -> KeyboardBrightnessWriteResult {
+        guard let interface = ReclusaLightingAdapter.controlInterface(in: device) else {
+            return .init(deviceID: device.id, interfaceID: 0, completedAt: .now,
+                outcome: .notSent, attemptedWrite: false, readback: nil, message: "模拟设备不支持亮度设置。")
+        }
         let before = await readBrightness(device)
         guard let raw = try? ReclusaBrightnessProtocol.raw(forPercent: percent), permit.isUsable,
               outcome != .notSent, outcome != .expired, permit.consume() else {
-            return .init(deviceID: device.id, interfaceID: before.interfaceID ?? 0, completedAt: .now,
+            return .init(deviceID: device.id, interfaceID: interface.id, completedAt: .now,
                 outcome: .notSent, attemptedWrite: false, readback: nil, message: "模拟：未提交亮度设置。没有设备通信。")
         }
         let changed = before.rawBrightness != raw
         if changed { operations.append("apply-brightness:\(device.id)") }
         if outcome == .mismatch {
-            return .init(deviceID: device.id, interfaceID: before.interfaceID ?? 0, completedAt: .now,
+            return .init(deviceID: device.id, interfaceID: interface.id, completedAt: .now,
                 outcome: .uncertain, attemptedWrite: changed, readback: before, message: "模拟：亮度读回不一致，不自动重试。没有设备通信。")
         }
         brightnessByDevice[device.id] = raw
         let reading = await readBrightness(device)
-        return .init(deviceID: device.id, interfaceID: before.interfaceID ?? 0, completedAt: .now,
+        return .init(deviceID: device.id, interfaceID: interface.id, completedAt: .now,
             outcome: .verified, attemptedWrite: changed, readback: reading, message: "模拟：亮度读回一致。没有设备通信。")
     }
     func prepareBrightness(_ device: DeviceInfo, percent: Int) async throws -> KeyboardBrightnessPlan {

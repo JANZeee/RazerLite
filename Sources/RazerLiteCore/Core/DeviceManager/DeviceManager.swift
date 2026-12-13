@@ -99,7 +99,7 @@ public final class DeviceManager: ObservableObject {
                 systemBatteryReader: any SystemBatteryReadingService = SystemBatteryService(),
                 pollingReader: any MousePollingReadingService = PollingRateReadService(),
                 pollingController: any PollingRateControlling = PollingRateControlService(),
-                brightnessReader: any KeyboardBrightnessReadingService = ReclusaBrightnessReadService(),
+                brightnessReader: any KeyboardBrightnessReadingService = KeyboardBrightnessReadService(),
                 brightnessController: any KeyboardBrightnessControlling = ReclusaBrightnessControlService(),
                 liveBrightnessService: any KeyboardBrightnessLiveControlling = ReclusaLiveBrightnessService(),
                 chargingReader: any MouseChargingReadingService = ChargingReadService(),
@@ -109,7 +109,8 @@ public final class DeviceManager: ObservableObject {
             precondition(!(discovery is HIDDiscovery) && !(mouseReader is MouseReadService)
                 && !(dpiController is MouseDPIService) && !(systemBatteryReader is SystemBatteryService)
                 && !(pollingController is PollingRateControlService) && !(pollingReader is PollingRateReadService) && !(chargingReader is ChargingReadService)
-                && !(brightnessReader is ReclusaBrightnessReadService) && !(brightnessController is ReclusaBrightnessControlService) && !(liveBrightnessService is ReclusaLiveBrightnessService)
+                && !(brightnessReader is KeyboardBrightnessReadService) && !(brightnessReader is ReclusaBrightnessReadService)
+                && !(brightnessController is ReclusaBrightnessControlService) && !(liveBrightnessService is ReclusaLiveBrightnessService)
                 && !(keyboardPowerReader is KeyboardPowerReadService) && !(batteryReader is ViperBatteryReadService), "模拟模式必须替换全部真实设备服务")
         }
         self.isSimulation = isSimulation
@@ -252,19 +253,21 @@ public final class DeviceManager: ObservableObject {
 
     public func readKeyboardBrightness(for deviceID: String) async {
         guard let device = devices.first(where: { $0.id == deviceID }),
-              let interface = ReclusaLightingAdapter.controlInterface(in: device),
+              let route = KeyboardBrightnessReadRoute.resolve(device),
               let ticket = beginRead(.keyboardBrightness, for: deviceID) else { return }
         defer { finishOperation(ticket) }
+        let interface = route.interface
         keyboardBrightnessReadouts.removeValue(forKey: deviceID)
         brightnessReadingInterfaces.removeValue(forKey: deviceID)
         hasRequestedQueries = true
         let result = await performRead(ticket) { await self.brightnessReader.read(device) }
         guard !Task.isCancelled, operations.isCurrent(ticket),
               let current = devices.first(where: { $0.id == deviceID }),
-              let currentInterface = ReclusaLightingAdapter.controlInterface(in: current),
+              let currentInterface = KeyboardBrightnessReadRoute.resolve(current)?.interface,
               currentInterface.matchesSession(interface) else { return }
         let reading: KeyboardBrightnessReading
-        if result.deviceID != deviceID || result.interfaceID != interface.id {
+        if result.deviceID != deviceID || result.interfaceID != interface.id
+            || (result.hasValue && !route.accepts(region: result.regionID)) {
             reading = .init(deviceID: deviceID, interfaceID: interface.id, profileID: 1,
                 regionID: nil, rawBrightness: nil, percent: nil,
                 issue: .init(field: "brightness", message: "亮度响应身份不匹配，已丢弃；请重新读取。", kind: .protocolMismatch), readAt: .now)
@@ -718,7 +721,9 @@ public final class DeviceManager: ObservableObject {
     }
 
     public func canAdjustLiveBrightness(for deviceID: String) -> Bool {
-        guard isMonitoring, !isSuspended, !drainingOperationIDs.contains(deviceID),
+        guard let target = devices.first(where: { $0.id == deviceID }),
+              ReclusaLightingAdapter.controlInterface(in: target) != nil,
+              isMonitoring, !isSuspended, !drainingOperationIDs.contains(deviceID),
               pendingDPIChanges[deviceID] == nil, pendingPollingChanges[deviceID] == nil,
               pendingBrightnessChanges[deviceID] == nil else { return false }
         if operations.isBusy(deviceID) {
@@ -917,7 +922,9 @@ public final class DeviceManager: ObservableObject {
             ReclusaLightingAdapter.controlInterface(in: device).map { (device.id, $0) }
         })
         keyboardBrightnessReadouts = keyboardBrightnessReadouts.filter { id, reading in
-            guard let current = lighting[id], let expected = brightnessReadingInterfaces[id] else { return false }
+            guard !changed.contains(id), let device = connected[id],
+                  let current = KeyboardBrightnessReadRoute.resolve(device)?.interface,
+                  let expected = brightnessReadingInterfaces[id] else { return false }
             return reading.interfaceID == current.id && current.matchesSession(expected)
         }
         brightnessReadingInterfaces = brightnessReadingInterfaces.filter { keyboardBrightnessReadouts[$0.key] != nil }
@@ -999,11 +1006,14 @@ public final class DeviceManager: ObservableObject {
     }
 
     public var batteryTargets: [BatteryRefreshTarget] {
-        guard isMonitoring, !isSuspended else { return [] }
-        return devices.compactMap { device in
-            guard let session = operations.generation(for: device.id), let backend = DeviceReadRegistry.backends(for: device).first else { return nil }
-            return .init(deviceID: device.id, sessionID: session, backend: backend)
-        }
+        devices.compactMap { batteryTarget(for: $0) }
+    }
+
+    /// Capture the session when presenting a battery action, before a menu or task can outlive it.
+    public func batteryTarget(for device: DeviceInfo) -> BatteryRefreshTarget? {
+        guard isMonitoring, !isSuspended, let session = operations.generation(for: device.id),
+              let backend = DeviceReadRegistry.backends(for: device).first else { return nil }
+        return .init(deviceID: device.id, sessionID: session, backend: backend)
     }
 
     public func isDeviceBusy(_ id: String) -> Bool {
@@ -1066,9 +1076,18 @@ public final class DeviceManager: ObservableObject {
 
     /// An explicit action, or the opt-in scheduler after its separate hardware acceptance gate.
     @discardableResult public func readBattery(for deviceID: String, origin: BatteryReadingOrigin = .manual) async -> BatteryReading? {
-        guard let target = batteryTargets.first(where: { $0.deviceID == deviceID }),
+        guard let device = devices.first(where: { $0.id == deviceID }),
+              let target = batteryTarget(for: device) else { return nil }
+        return await readBattery(for: device, target: target, origin: origin)
+    }
+
+    /// A reconnect can reuse a device ID. An additional interface can also change
+    /// the displayed device without invalidating the controller's generation.
+    @discardableResult public func readBattery(for device: DeviceInfo, target: BatteryRefreshTarget,
+                                               origin: BatteryReadingOrigin = .manual) async -> BatteryReading? {
+        let deviceID = device.id
+        guard devices.contains(device), batteryTarget(for: device) == target,
               origin == .manual || BatteryRefreshEligibility.allows(target.backend, simulation: isSimulation),
-              let device = devices.first(where: { $0.id == deviceID }),
               let ticket = beginRead(.battery, for: deviceID) else { return nil }
         defer { finishOperation(ticket) }
         batteryReadouts.removeValue(forKey: deviceID)

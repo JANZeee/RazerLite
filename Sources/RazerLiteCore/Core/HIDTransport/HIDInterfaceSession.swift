@@ -11,6 +11,7 @@ extension HIDInterface {
             && maxInputReportSize == expected.maxInputReportSize && maxOutputReportSize == expected.maxOutputReportSize
             && versionNumber == expected.versionNumber && usbDeviceRelease == expected.usbDeviceRelease
             && locationID == expected.locationID && registryClass == expected.registryClass && usages == expected.usages
+            && reportLayout == expected.reportLayout && isBuiltIn == expected.isBuiltIn && product == expected.product
             && !isVirtual && !expected.isVirtual
     }
 }

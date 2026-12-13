@@ -186,11 +186,12 @@ struct DevicePageContent: View {
                         KeyboardPollingPanel(device: device, manager: dpiManager)
                     }
                     .task(id: "\(device.id)-\(dpiManager.isSuspended)") {
-                        guard await dpiManager.waitUntilAvailable(for: device.id) else { return }
+                        guard await dpiManager.waitUntilAvailable(for: device.id),
+                              dpiManager.devices.contains(device), ReclusaBrightnessReadService.canRead(device) else { return }
                         if dpiManager.keyboardBrightnessReadouts[device.id] == nil {
                             await dpiManager.readKeyboardBrightness(for: device.id)
                         }
-                        if !Task.isCancelled, dpiManager.pollingReadouts[device.id] == nil {
+                        if !Task.isCancelled, dpiManager.devices.contains(device), dpiManager.pollingReadouts[device.id] == nil {
                             await dpiManager.readPollingRate(for: device.id)
                         }
                     }
@@ -321,6 +322,9 @@ struct DevicePageContent: View {
                     state.page = .controls
                 }
             } else if device.hasHuntsmanShortcuts {
+                if let dpiManager {
+                    HuntsmanBrightnessPanel(device: device, manager: dpiManager) { state.page = .information }
+                }
                 HuntsmanLightingShortcuts()
             } else if DeviceReadRegistry.backends(for: device).isEmpty && !device.isVirtual {
                 SurfaceCard {

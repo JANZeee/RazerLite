@@ -142,17 +142,22 @@ public enum AdapterCatalog {
                               dpiWrite: MouseDPIWriteResult? = nil, pollingWrite: PollingRateWriteResult? = nil, brightnessWrite: KeyboardBrightnessWriteResult? = nil, simulation: Bool = false) -> AdapterAssessment {
         let manifest = AdapterManifestCatalog.manifest(for: device)
         let backends = DeviceReadRegistry.backends(for: device)
-        let lightingInterface = ReclusaLightingAdapter.controlInterface(in: device)
+        let readRoute = KeyboardBrightnessReadRoute.resolve(device)
         let matched = manifest.map { adapter in
             if adapter.usesSystemBattery { return backends.contains(.macOSBluetoothBattery) }
-            if adapter.id == AdapterManifestCatalog.reclusaLighting.id { return lightingInterface != nil }
+            if adapter.id == AdapterManifestCatalog.reclusaLighting.id || adapter.id == AdapterManifestCatalog.huntsman.id {
+                return readRoute != nil
+            }
             return backends.map(\.rawValue).contains(adapter.id)
         } ?? false
-        let keyboardBrightness = keyboardBrightness.flatMap {
-            $0.deviceID == device.id && $0.interfaceID != nil && $0.interfaceID == lightingInterface?.id ? $0 : nil
+        let keyboardBrightness: KeyboardBrightnessReading? = keyboardBrightness.flatMap {
+            guard let readRoute, $0.deviceID == device.id, $0.interfaceID == readRoute.interface.id,
+                  $0.issue != nil || readRoute.accepts(region: $0.regionID) else { return nil }
+            return $0
         }
-        let brightnessWrite = brightnessWrite.flatMap {
-            $0.deviceID == device.id && $0.interfaceID == lightingInterface?.id ? $0 : nil
+        let brightnessWrite: KeyboardBrightnessWriteResult? = brightnessWrite.flatMap {
+            guard case let .reclusa(interface) = readRoute else { return nil }
+            return $0.deviceID == device.id && $0.interfaceID == interface.id ? $0 : nil
         }
         let battery = battery.flatMap { $0.matches(device) ? $0 : nil }
         let mouseInterface = MouseReadService.interfaceID(for: device)
@@ -286,7 +291,10 @@ public enum AdapterCatalog {
         }
         let connection: String
         if device.isVirtual { connection = "驱动发布的虚拟 HID；Transport 不代表物理连接，仅供诊断。" }
-        else if let manifest, manifest.fingerprint != nil {
+        else if manifest?.id == AdapterManifestCatalog.huntsman.id {
+            connection = matched ? "有线接口、版本属性与报文布局相符。仅开放手动亮度试读。"
+                : "有线接口、版本属性或报文布局未通过核验。仅显示设备信息和实体快捷键。"
+        } else if let manifest, manifest.fingerprint != nil {
             connection = matched ? "控制接口符合已审查指纹；USB 接收器存在不保证无线外设在线。"
                 : "型号与 USB 连接已识别，但控制接口不匹配或存在歧义；私有查询未启用。"
         } else if manifest != nil { connection = "使用系统蓝牙电量后端；按精确身份关联，不套用 USB 私有协议。" }

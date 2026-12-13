@@ -28,12 +28,12 @@ struct DeviceOperationTicket: Sendable {
 final class DeviceOperationCoordinator {
     private enum Route {
         case hid(HIDInterface)
-        case system(DeviceInfo)
+        case snapshot(DeviceInfo)
 
         func matches(_ other: Route) -> Bool {
             switch (self, other) {
             case let (.hid(lhs), .hid(rhs)): lhs.matchesSession(rhs)
-            case let (.system(lhs), .system(rhs)): lhs == rhs
+            case let (.snapshot(lhs), .snapshot(rhs)): lhs == rhs
             default: false
             }
         }
@@ -61,8 +61,9 @@ final class DeviceOperationCoordinator {
                 ?? BlackWidowLowProfileAdapter.controlInterface(in: device)
                 ?? ReclusaLightingAdapter.controlInterface(in: device) {
                 route = .hid(interface)
-            } else if SystemBatteryService.canRead(device) {
-                route = .system(device)
+            } else if HuntsmanLightingAdapter.controlInterface(in: device) != nil || SystemBatteryService.canRead(device) {
+                // Any sibling change invalidates a topology-bound query.
+                route = .snapshot(device)
             } else { continue }
             if let old = sessions[device.id], old.route.matches(route) { next[device.id] = old }
             else { next[device.id] = Session(route: route) }

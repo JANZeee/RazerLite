@@ -42,7 +42,7 @@ public struct DeviceCardSummary: Sendable {
             controls = .performance
             primary = dpi
         } else if let brightness = available("brightness") {
-            controls = .lighting
+            controls = available("brightnessWrite") == nil ? nil : .lighting
             primary = brightness
         } else {
             controls = nil

@@ -56,7 +56,10 @@ struct LowBatteryAlertPolicy {
             ?? Episode(session: observation.target.sessionID)
         guard value.acquiredAt > episode.lastSample else { return nil }
         episode.lastSample = value.acquiredAt
-        if percent >= threshold + 5 { episode.delivered = false; episode.pending = nil }
+        // An unsent warning becomes stale as soon as the measured value recovers.
+        // Only a completed notification needs hysteresis before alerting again.
+        if percent > threshold { episode.pending = nil }
+        if percent >= threshold + 5 { episode.delivered = false }
         guard percent <= threshold, !episode.delivered, episode.pending == nil else {
             episodes[value.deviceID] = episode
             return nil

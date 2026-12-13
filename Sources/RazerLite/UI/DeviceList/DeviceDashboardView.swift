@@ -15,16 +15,15 @@ struct DeviceDashboardView: View {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 285), spacing: 18)], spacing: 18) {
                     ForEach(devices) { device in
                         let summary = manager.cardSummary(for: device)
+                        let target = manager.batteryTarget(for: device)
                         DeviceCard(device: device, suffix: DeviceDashboard.suffix(for: device, in: devices),
-                            summary: summary, busy: !manager.isMonitoring || manager.isSuspended || manager.isDeviceBusy(device.id),
+                            summary: summary, busy: target == nil || manager.isDeviceBusy(device.id),
                             open: { page in
                                 guard manager.physicalDevices.contains(device) else { return }
                                 workspace.select(device, page: page)
                             }, readBattery: {
-                                Task {
-                                    guard manager.physicalDevices.contains(device) else { return }
-                                    await manager.readBattery(for: device.id)
-                                }
+                                guard let target else { return }
+                                Task { await manager.readBattery(for: device, target: target) }
                             })
                     }
                 }
@@ -82,7 +81,7 @@ private struct DeviceCard: View {
                         .accessibilityValue(battery.value ?? battery.state.title)
                         .help(battery.value == nil ? battery.detail : readingHint(battery))
                     } else {
-                        Text(device.hasHuntsmanShortcuts ? "键盘快捷键" : "仅设备信息")
+                        Text(device.hasHuntsmanShortcuts ? (summary.primary == nil ? "键盘快捷键" : "亮度只读") : "仅设备信息")
                             .font(.system(size: 11)).foregroundStyle(.secondary)
                     }
                 }.frame(height: 24)
@@ -110,7 +109,11 @@ private struct DeviceCard: View {
                 }.buttonStyle(.plain).accessibilityLabel("打开 \(name) 总览").help(device.product + suffix)
                 HStack(spacing: 6) {
                     if let primary = summary.primary, let value = primary.value {
-                        Text(summary.controls == .lighting ? "亮度 \(value)" : value).help(readingHint(primary))
+                        if device.kind == .keyboard {
+                            Label("亮度配置 \(value)", systemImage: "sun.max").help(readingHint(primary))
+                        } else {
+                            Text(value).help(readingHint(primary))
+                        }
                     }
                     if let rate = summary.polling, let value = rate.value {
                         if summary.primary?.value != nil { Text("·") }
@@ -131,7 +134,7 @@ private struct DeviceCard: View {
                             .buttonStyle(.borderedProminent)
                             .accessibilityLabel("\(name) · \(title)")
                     } else if device.hasHuntsmanShortcuts {
-                        Button("灯光快捷键") { open(.overview) }
+                        Button(summary.primary == nil ? "灯光快捷键" : "亮度与快捷键") { open(.overview) }
                     } else {
                         Button("查看总览") { open(.overview) }
                     }

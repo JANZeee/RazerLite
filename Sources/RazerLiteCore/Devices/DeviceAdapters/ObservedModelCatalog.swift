@@ -1,7 +1,7 @@
 import Foundation
 
 /// Small, passive identity records absent from the pinned upstream catalog.
-/// Never referenced by transport, protocol selection or device-write authorization.
+/// Identity alone never authorizes protocol access. Each route rechecks its own constraints.
 public enum ObservedModelCatalog {
     public static let entries: [RazerModelReference] = [
         .init(productID: 0x02D8, name: "Razer Huntsman Signature Edition", kind: .keyboard, source: .localObservation),

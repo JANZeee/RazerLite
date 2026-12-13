@@ -55,7 +55,10 @@ struct KeyboardLightingPanel: View {
                     }.disabled(busy || displayed == nil || displayed == 0)
                     Spacer()
                     Button {
-                        Task { await manager.readKeyboardBrightness(for: device.id) }
+                        Task {
+                            guard manager.devices.contains(device), ReclusaBrightnessReadService.canRead(device) else { return }
+                            await manager.readKeyboardBrightness(for: device.id)
+                        }
                     } label: { Image(systemName: "arrow.clockwise") }
                     .buttonStyle(.plain).foregroundStyle(.secondary)
                     .disabled(manager.isSuspended || manager.isDeviceBusy(device.id))

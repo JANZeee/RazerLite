@@ -79,9 +79,11 @@ struct MenuBarView: View {
                 }
             }
             if capability.routeAvailable {
+                let target = manager.batteryTarget(for: device)
                 Button(batteryActionTitle(for: device, session: capability.session)) {
-                    Task { await manager.readBattery(for: device.id) }
-                }.disabled(manager.isDeviceBusy(device.id) || manager.isSuspended || !manager.isMonitoring)
+                    guard let target else { return }
+                    Task { await manager.readBattery(for: device, target: target) }
+                }.disabled(manager.isDeviceBusy(device.id) || target == nil)
             }
         } else {
             Text("电量读取尚未适配")

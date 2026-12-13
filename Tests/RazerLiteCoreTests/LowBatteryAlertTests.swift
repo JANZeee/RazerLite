@@ -175,6 +175,34 @@ struct LowBatteryAlertControllerTests {
         controller.stop(); session.manager.stop()
     }
 
+    @Test(arguments: [false, true])
+    func recoveredBatteryInvalidatesPendingWarningBeforeRearmingThreshold(duringPost: Bool) async throws {
+        defer { UserDefaults.standard.removePersistentDomain(forName: domain) }
+        let session = try OfflineScenarioSession(), preferences = try preferences(), service = FakeBatteryNotificationService()
+        await session.load(.unread)
+        let clock = AlertTestClock()
+        let controller = LowBatteryAlertController(manager: session.manager, preferences: preferences, service: service, now: { clock.now })
+        defer { service.releaseAll(); controller.stop(); session.manager.stop() }
+        preferences.lowBatteryThreshold = 20
+        await controller.setEnabled(true)
+        let target = try #require(session.manager.batteryTargets.first)
+        service.holdAuthorization = !duringPost
+        service.holdPosts = duringPost
+        let first = try #require(controller.receive(observation(target, percent: 15, at: clock.now)))
+        if duringPost { await service.waitForPost() } else { await service.waitForAuthorization() }
+        clock.now.addTimeInterval(1)
+        #expect(controller.receive(observation(target, percent: 22, at: clock.now)) == nil)
+        service.releaseAll()
+        await first.value
+        #expect(service.posts.count == (duringPost ? 1 : 0))
+        #expect(service.removedIDs == service.posts.map(\.id))
+        #expect(service.pendingIDs.isEmpty)
+        clock.now.addTimeInterval(1)
+        let fresh = try #require(controller.receive(observation(target, percent: 20, at: clock.now)))
+        await fresh.value
+        #expect(service.pendingIDs.count == 1 && service.posts.last?.percent == 20)
+    }
+
     @Test func expiredAuthorizationCheckReleasesTheEpisodeForAFreshSample() async throws {
         defer { UserDefaults.standard.removePersistentDomain(forName: domain) }
         let session = try OfflineScenarioSession(), preferences = try preferences(), service = FakeBatteryNotificationService()

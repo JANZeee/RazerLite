@@ -50,6 +50,21 @@ struct BatteryRefreshPolicyTests {
         policy.observed(new, failure: nil, now: 800)
         #expect(policy.nextDeadline(busy: []) == 1100)
     }
+    @Test func blockedSessionsStayBlockedAcrossPreferenceChangesAndFailedManualRetries() {
+        var policy = BatteryRefreshPolicy()
+        let device = target()
+        policy.configure(targets: [device], enabled: true, paused: false, interval: .fiveMinutes, now: 0)
+        policy.observed(device, failure: .protocolMismatch, now: 1)
+        policy.configure(targets: [device], enabled: true, paused: false, interval: .tenMinutes, now: 2)
+        #expect(policy.nextDeadline(busy: []) == nil)
+        policy.configure(targets: [device], enabled: false, paused: false, interval: .tenMinutes, now: 3)
+        policy.configure(targets: [device], enabled: true, paused: false, interval: .tenMinutes, now: 4)
+        policy.observed(device, failure: .timeout, now: 5)
+        #expect(policy.beginDue(now: 5_000, busy: []) == nil)
+        policy.observed(device, failure: nil, now: 5_001)
+        #expect(policy.nextDeadline(busy: []) == 5_601)
+    }
+
     @Test func sleepPauseDisconnectAndIntervalChangeDoNotCatchUpInBursts() {
         var policy = BatteryRefreshPolicy()
         let device = target()

@@ -82,6 +82,9 @@ public struct DeviceAdapterManifest: Codable, Equatable, Identifiable, Sendable 
                   !item.isRazer, item.isExternalInput, let transport = item.transport else { return false }
             return HIDInterface.bluetoothTransports.contains(transport)
         }
+        if id == AdapterManifestCatalog.huntsman.id {
+            return ObservedModelCatalog.lookup(device)?.productID == 0x02D8
+        }
         if id == "reclusa-mini65-usb-lighting" {
             return ReclusaLightingAdapter.controlInterface(in: device) != nil
         }
@@ -94,6 +97,7 @@ public struct DeviceAdapterManifest: Codable, Equatable, Identifiable, Sendable 
     }
 
     func controlInterface(in device: DeviceInfo) -> HIDInterface? {
+        if id == AdapterManifestCatalog.huntsman.id { return HuntsmanLightingAdapter.controlInterface(in: device) }
         guard matchesIdentity(device), let fingerprint else { return nil }
         let candidates = device.interfaces.filter { fingerprint.matches($0) }
         return candidates.count == 1 ? candidates[0] : nil
@@ -163,6 +167,26 @@ public enum AdapterManifestCatalog {
             feature("pollingWrite", .simulationTested, "明确确认后只修改profile1，单次00:40并读回；仅开放125/250/500/1000Hz，高档共享条件未适配。", ["docs/PHASE013_KEYBOARD_BASICS.md"], samples: ["Tests/RazerLiteCoreTests/ReclusaPollingTests.swift"])
         ])
 
+    public static let huntsman = DeviceAdapterManifest(
+        id: "huntsman-signature-usb-brightness", name: "Huntsman Signature Edition · USB 试读",
+        deviceKind: .keyboard, vendorIDs: [0x1532], productIDs: [0x02D8], transports: ["USB"], transportPrefix: nil,
+        fingerprint: .init(interfaceNumber: 3, usagePage: 0x0C, usage: 1, inputBytes: 0, outputBytes: 0, featureBytes: 90),
+        firmwareScope: "仅尝试 USB 版本属性均为 0x0101 的已知接口组合。实际固件及命令响应待真机验证。",
+        sources: [
+            .init(url: URL(string: "https://apps.razer.com/synapse/products/728/mw/main.039a833a917e40d6e5e4.js")!,
+                  revision: "1daa63ba4aec0c02323fbb79789b43b92c275de7bfa607209c1588c094723be2", scope: "产品 728 的 USB 标识、接口和机型配置"),
+            .init(url: URL(string: "https://apps.razer.com/synapse/products/728/mw/6737.5dcc84de849ac7bac4d0.js")!,
+                  revision: "7aa38e06aae21e936d1f9436f52ad7cfb18acaa2d77ec2bba9bc5e8dd57538dc", scope: "键盘类选择、默认配置和灯区定义"),
+            .init(url: URL(string: "https://apps.razer.com/synapse/products/728/mw/3689.ed3344654365a007a41d.js")!,
+                  revision: "90acd66bdccfb6697b2bddb60d0a6fc3eda84541e52405b36f514c587c012d51", scope: "基础事务序号初始化"),
+            .init(url: URL(string: "https://apps.razer.com/synapse/products/728/mw/rzDevice25.f691a9c9ef363ddda896.js")!,
+                  revision: "f8f2372833de8e8960dbb52367a9fd4fa55f793bad55b5fbe92a7a19289319d7", scope: "有线事务序号、区域与亮度查询")
+        ],
+        features: [
+            feature("brightness", .simulationTested, "仅手动查询配置 1 的背光亮度。已核对官方 728 模块，待真机验证。",
+                    ["docs/PHASE017_HUNTSMAN.md"], samples: ["Tests/RazerLiteCoreTests/HuntsmanBrightnessTests.swift"])
+        ])
+
     public static let bluetooth = DeviceAdapterManifest(
         id: DeviceReadBackend.macOSBluetoothBattery.rawValue, name: "Razer 蓝牙 HID · 系统电量", deviceKind: .unknown,
         vendorIDs: [0x1532, 0x068E], productIDs: [], transports: ["Bluetooth", "Bluetooth Low Energy"], transportPrefix: "Bluetooth", fingerprint: nil,
@@ -180,7 +204,7 @@ public enum AdapterManifestCatalog {
                     ["docs/SYSTEM_BATTERY.md"], samples: ["Tests/RazerLiteCoreTests/ExternalInputTests.swift"])
         ])
 
-    public static let all: [DeviceAdapterManifest] = [viper, keyboard, reclusaLighting, bluetooth, externalBluetooth]
+    public static let all: [DeviceAdapterManifest] = [viper, keyboard, reclusaLighting, huntsman, bluetooth, externalBluetooth]
 
     public static func manifest(for device: DeviceInfo) -> DeviceAdapterManifest? {
         all.first { $0.matchesIdentity(device) }
