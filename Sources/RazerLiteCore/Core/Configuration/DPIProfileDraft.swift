@@ -13,11 +13,62 @@ public struct DPIProfileLoadRequest: Identifiable, Equatable, Sendable {
 
 /// Keeps ordinary view updates separate from the user's explicit "load" action.
 public struct DPIProfileDraft: Sendable {
-    public var input = ViperDPIInput()
+    private enum Source: Sendable { case device, profile, manual }
+    private var source = Source.device
+    public var input = ViperDPIInput() {
+        didSet {
+            if oldValue != input { source = .manual }
+        }
+    }
+    public private(set) var baseline: MouseDPIState?
     public private(set) var loadedProfileID: UUID?
     private var handledLoadRequestID: UUID?
 
     public init() {}
+
+    /// A missing reading can be transient while a read or write is in flight.
+    /// Retain the text, but only offer changes against a matching live snapshot.
+    public mutating func synchronizeDevice(_ latest: MouseDPIState?) {
+        guard let latest else { return }
+        switch source {
+        case .device:
+            loadCurrent(latest)
+        case .profile:
+            baseline = latest
+        case .manual:
+            if let baseline {
+                guard baseline.activeStage == latest.activeStage else { return }
+                if baseline.current != latest.current {
+                    guard input.matches(latest.current) else { return }
+                    // The edited values have reached this stage. Follow future switches again.
+                    source = .device
+                }
+            }
+            baseline = latest
+        }
+    }
+
+    public mutating func loadCurrent(_ state: MouseDPIState) {
+        baseline = state
+        input = ViperDPIInput(x: state.current.x, y: state.current.y)
+        source = .device
+    }
+
+    /// Explicitly keep a manual draft when the active stage or its values changed.
+    public mutating func keepInput(for state: MouseDPIState) {
+        baseline = state
+    }
+
+    public func change(for latest: MouseDPIState?) -> MouseDPIStageChange? {
+        guard let latest, latest == baseline, !input.matches(latest.current),
+              let target = input.target else { return nil }
+        return .init(stage: latest.activeStage, x: target.x, y: target.y)
+    }
+
+    public func isVerified(_ result: MouseDPIWriteResult?, for latest: MouseDPIState?) -> Bool {
+        guard let latest, latest == baseline, input.matches(latest.current) else { return false }
+        return result?.outcome == .verified && result?.readback == latest
+    }
 
     public mutating func synchronize(profile: MouseDPIProfile?, request: DPIProfileLoadRequest? = nil, isBusy: Bool) {
         if let request {
@@ -40,6 +91,7 @@ public struct DPIProfileDraft: Sendable {
 
     private mutating func load(_ profile: MouseDPIProfile) {
         input = ViperDPIInput(x: profile.x, y: profile.y)
+        source = .profile
         loadedProfileID = profile.id
     }
 }

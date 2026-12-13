@@ -1,6 +1,16 @@
 import SwiftUI
 import RazerLiteCore
 
+func batterySymbol(_ percent: Int) -> String {
+    switch percent {
+    case ..<13: "battery.0"
+    case ..<38: "battery.25"
+    case ..<63: "battery.50"
+    case ..<88: "battery.75"
+    default: "battery.100"
+    }
+}
+
 struct RazerTheme {
     let scheme: ColorScheme
     var isDark: Bool { scheme == .dark }
@@ -12,6 +22,10 @@ struct RazerTheme {
     var elevated: Color { isDark ? Color(white: 0.15) : Color(white: 0.96) }
     var line: Color { Color.primary.opacity(isDark ? 0.075 : 0.065) }
     var selected: Color { accent.opacity(isDark ? 0.10 : 0.075) }
+    func batteryColor(_ percent: Int, normal: Color) -> Color {
+        guard percent <= 15 else { return normal }
+        return isDark ? .orange : Color(red: 0.70, green: 0.31, blue: 0.04)
+    }
 }
 
 struct SurfaceCard<Content: View>: View {

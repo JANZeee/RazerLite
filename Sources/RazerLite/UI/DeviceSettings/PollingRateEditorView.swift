@@ -33,7 +33,8 @@ struct PollingRateEditorView: View {
             if let error = manager.pollingWriteErrors[device.id] {
                 Text(error).font(.system(size: 11)).foregroundStyle(.red)
             }
-            if let result = manager.pollingWriteResults[device.id] {
+            if let result = manager.pollingWriteResults[device.id],
+               (manager.pollingReadouts[device.id]?.readAt ?? .distantPast) <= result.completedAt {
                 Label(result.message, systemImage: result.outcome == .verified ? "checkmark.circle" : "exclamationmark.triangle")
                     .font(.system(size: 11)).foregroundStyle(result.outcome == .verified ? Color.secondary : .orange)
                     .fixedSize(horizontal: false, vertical: true)
@@ -48,7 +49,8 @@ struct PollingRateEditorView: View {
                 if manager.isSimulation {
                     Text("模拟数据 · 没有真实设备通信。").font(.system(size: 12)).foregroundStyle(.orange)
                 }
-                Text(plan.deviceName).font(.system(size: 12)).foregroundStyle(.secondary)
+                Text(plan.deviceName + DeviceDashboard.suffix(for: device, in: manager.physicalDevices))
+                    .font(.system(size: 12)).foregroundStyle(.secondary)
                 HStack {
                     Text("\(plan.before) Hz")
                     Image(systemName: "arrow.right").foregroundStyle(.secondary)

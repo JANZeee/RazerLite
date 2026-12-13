@@ -22,7 +22,9 @@ struct DeviceListView: View {
                     workspace.navigationRequest = nil
                     workspace.section = .devices
                     workspace.selectedDeviceID = $0
-                }), monitoring: manager.isMonitoring && !manager.isSuspended)
+                }), monitoring: manager.isMonitoring && !manager.isSuspended,
+                    showsDashboard: workspace.section == .devices && workspace.selectedDeviceID == nil,
+                    battery: { manager.batterySummary(for: $0) })
                 VStack(spacing: 3) {
                     sidebarLink("本地档案", icon: "rectangle.stack", section: .profiles)
                     sidebarLink("设备目录", icon: "square.grid.2x2", section: .catalog)
@@ -36,9 +38,10 @@ struct DeviceListView: View {
                 DeviceCatalogView(manager: manager, workspace: workspace)
             } else if let device = manager.devices.first(where: { $0.id == workspace.selectedDeviceID }) {
                 DeviceDetailView(device: device, manager: manager, profiles: profiles, workspace: workspace).id(device.id)
+            } else if !manager.physicalDevices.isEmpty {
+                DeviceDashboardView(manager: manager, workspace: workspace)
             } else {
-                DeviceEmptyState(hasDevices: !manager.physicalDevices.isEmpty,
-                    onCheck: { state.showsConnectionCheck = true })
+                DeviceEmptyState(onCheck: { state.showsConnectionCheck = true })
             }
         }
         .frame(minWidth: 960, minHeight: manager.isSimulation ? 560 : 640)
@@ -65,7 +68,11 @@ struct DeviceListView: View {
             }
         }
         .onReceive(manager.$devices) { devices in
-            if !devices.contains(where: { $0.id == workspace.selectedDeviceID }) { workspace.selectedDeviceID = devices.first?.id }
+            let selection = DeviceDashboard.selection(in: devices, keeping: workspace.selectedDeviceID)
+            if workspace.selectedDeviceID != selection { workspace.selectedDeviceID = selection }
+            if let request = workspace.navigationRequest, !devices.contains(where: { $0.id == request.deviceID }) {
+                workspace.navigationRequest = nil
+            }
         }
         .alert("操作未完成", isPresented: Binding(get: { manager.lastError != nil }, set: { if !$0 { manager.clearError() } })) {
             Button("好") { manager.clearError() }
@@ -92,6 +99,8 @@ struct DeviceSidebarContent: View {
     @Binding var selectedID: String?
     let monitoring: Bool
     var snapshot = false
+    var showsDashboard = false
+    var battery: (DeviceInfo) -> MenuBatterySummary? = { _ in nil }
     @Environment(\.colorScheme) private var scheme
     private var theme: RazerTheme { RazerTheme(scheme: scheme) }
 
@@ -134,6 +143,16 @@ struct DeviceSidebarContent: View {
 
     private var deviceRows: some View {
         VStack(spacing: 7) {
+            if devices.filter({ !$0.isVirtual }).count > 1 {
+                Button { selectedID = nil } label: {
+                    Label("全部设备", systemImage: "square.grid.2x2.fill")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(showsDashboard ? theme.accent : Color.secondary)
+                        .padding(.horizontal, 20).frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
+                        .background(showsDashboard ? theme.selected : .clear, in: RoundedRectangle(cornerRadius: 11))
+                        .contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityAddTraits(showsDashboard ? .isSelected : [])
+            }
             ForEach(devices.filter { !$0.isVirtual }) { row($0) }
             if devices.filter({ !$0.isVirtual }).isEmpty {
                 Text("暂无设备").font(.system(size: 11)).foregroundStyle(.secondary)
@@ -144,14 +163,25 @@ struct DeviceSidebarContent: View {
 
     private func row(_ device: DeviceInfo) -> some View {
         let selected = selectedID == device.id
+        let suffix = DeviceDashboard.suffix(for: device, in: devices)
+        let power = device.isVirtual ? nil : battery(device)
         return Button { selectedID = device.id } label: {
             HStack(spacing: 11) {
                 Image(systemName: device.presentation.icon).font(.system(size: 19, weight: .regular))
                     .foregroundStyle(selected ? theme.accent : .secondary)
                     .frame(width: 36, height: 40)
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(device.presentation.name).font(.system(size: 12, weight: selected ? .semibold : .medium)).lineLimit(1)
-                    Text(device.presentation.subtitle.components(separatedBy: " · ").first ?? device.presentation.subtitle)
+                    Text(device.presentation.name + suffix).font(.system(size: 12, weight: selected ? .semibold : .medium))
+                        .lineLimit(1).truncationMode(.middle)
+                    HStack(spacing: 5) {
+                        Text(device.isVirtual ? device.presentation.subtitle : device.transport)
+                        if let power {
+                            Text("·")
+                            Label("\(power.percent)%", systemImage: batterySymbol(power.percent))
+                                .monospacedDigit()
+                                .foregroundStyle(theme.batteryColor(power.percent, normal: .secondary))
+                        }
+                    }
                         .font(.system(size: 9.5)).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 0)
@@ -163,13 +193,15 @@ struct DeviceSidebarContent: View {
             .overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(selected ? theme.accent.opacity(0.12) : .clear) }
             .contentShape(RoundedRectangle(cornerRadius: 11))
         }
-        .buttonStyle(.plain).help(device.product).accessibilityLabel(device.product)
+        .buttonStyle(.plain)
+        .help(device.product + suffix + (power.map { "\n\($0.source) · \($0.acquiredAt.formatted(date: .abbreviated, time: .standard))" } ?? ""))
+        .accessibilityLabel(device.product + suffix)
+        .accessibilityValue(power.map { "\($0.percent)% · \($0.source)" } ?? "")
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
 private struct DeviceEmptyState: View {
-    let hasDevices: Bool
     let onCheck: () -> Void
     @Environment(\.colorScheme) private var scheme
     private var theme: RazerTheme { RazerTheme(scheme: scheme) }
@@ -185,15 +217,12 @@ private struct DeviceEmptyState: View {
             .background(theme.accent.opacity(0.065), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
             .overlay { RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(theme.accent.opacity(0.12)) }
             .accessibilityHidden(true)
-            Text(hasDevices ? "选择一台设备" : "连接你的设备")
+            Text("连接你的设备")
                 .font(.system(size: 26, weight: .semibold)).tracking(-0.6).padding(.top, 27)
-            Text(hasDevices ? "从侧栏选择设备，查看状态与设置。" : "连接 Razer 外设后，将自动显示在这里。")
+            Text("连接 Razer 外设后，将自动显示在这里。")
                 .font(.system(size: 12)).foregroundStyle(.secondary).padding(.top, 10)
-            if !hasDevices {
-                HStack(spacing: 12) {
-                    Button(action: onCheck) { Label("检查连接", systemImage: "stethoscope") }
-                }.buttonStyle(.bordered).controlSize(.large).padding(.top, 25)
-            }
+            Button(action: onCheck) { Label("检查连接", systemImage: "stethoscope") }
+                .buttonStyle(.bordered).controlSize(.large).padding(.top, 25)
         }
         .padding(32).frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(theme.canvas)

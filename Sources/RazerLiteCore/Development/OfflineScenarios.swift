@@ -4,7 +4,7 @@ import Foundation
 
 /// Development fixtures only. Every dependency is explicitly replaced; no live fallback.
 public enum OfflineScenario: String, CaseIterable, Identifiable, Sendable {
-    case empty, mouse, keyboard, observedKeyboard, keyboardLighting, bluetooth, unknown, twinMice, unread, reading
+    case empty, mouse, keyboard, observedKeyboard, keyboardLighting, bluetooth, unknown, desktop, twinMice, unread, reading
     case partial, timeout, permissionDenied, receiverOnly, retryFailed
     public var id: String { rawValue }
     public var title: String {
@@ -14,6 +14,7 @@ public enum OfflineScenario: String, CaseIterable, Identifiable, Sendable {
         case .keyboard: "键盘 · 0% 电量"
         case .observedKeyboard: "Reclusa · 尚未读取"
         case .keyboardLighting: "Reclusa · 灯光亮度"
+        case .desktop: "多设备 · 键盘与鼠标"
         case .bluetooth: "蓝牙 · 系统缓存"
         case .unknown: "未知型号 · 长名称"
         case .twinMice: "两台同型号鼠标"
@@ -115,7 +116,7 @@ public final class OfflineScenarioSession: ObservableObject {
             if MouseReadService.canRead(device) {
                 await manager.readMouseState(for: device.id)
                 guard token == generation else { return }
-                if next == .mouse || next == .twinMice || next == .retryFailed {
+                if next == .mouse || next == .desktop || next == .twinMice || next == .retryFailed {
                     await manager.readPollingRate(for: device.id)
                     guard token == generation else { return }
                     await manager.readChargingState(for: device.id)
@@ -176,6 +177,7 @@ public final class OfflineScenarioSession: ObservableObject {
         }
         switch scenario {
         case .empty: return []
+        case .desktop: return interfaces(for: .keyboardLighting, revision: revision) + [mouse(30)]
         case .keyboard:
             return [interface(10, pid: 0x02D2, name: "Razer BlackWidow V4 Low-profile TKL HyperSpeed",
                               number: 2, page: 1, usage: 2, input: 8, feature: 90)]

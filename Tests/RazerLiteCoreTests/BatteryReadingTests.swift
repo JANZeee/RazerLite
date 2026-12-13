@@ -121,6 +121,61 @@ struct BatteryReadingTests {
         subscription.cancel(); manager.stop()
     }
     #if DEBUG
+    @Test @MainActor func dpiPreviewAndCancellationKeepTheOriginalBatteryAttemptWithoutAnotherObservation() async throws {
+        for scenario in [OfflineScenario.mouse, .partial, .timeout] {
+            let session = try OfflineScenarioSession()
+            let manager = session.manager
+            var observations = 0
+            let subscription = manager.batteryObservations.sink { _ in observations += 1 }
+            defer { subscription.cancel(); manager.stop() }
+            await session.load(scenario)
+            let device = try #require(manager.devices.first)
+            let sample = try #require(manager.mouseReadouts[device.id])
+            let summary = manager.batterySummary(for: device)
+            let calls = await session.services.operations
+            #expect(observations == 1)
+
+            await manager.prepareDPIChange(for: device.id, x: 1600, y: 1600)
+            let plan = try #require(manager.pendingDPIChanges[device.id])
+            #expect(manager.batterySummary(for: device) == summary)
+            #expect(manager.mouseReadouts[device.id]?.readAt == plan.createdAt)
+            manager.cancelDPIChange(for: device.id)
+
+            let battery = try #require(manager.batteryReadouts[device.id])
+            #expect(battery.matches(device) && battery.acquiredAt == sample.readAt)
+            #expect(battery.percent == sample.batteryPercent && battery.source == .device)
+            #expect(manager.batterySummary(for: device) == summary)
+            #expect(manager.mouseReadouts[device.id]?.batteryPercent == nil)
+            if scenario == .timeout {
+                #expect(battery.issue?.kind == .timeout && summary == nil)
+                #expect(manager.adapterAssessment(for: device).capability("battery")?.session.state == .failed)
+            } else {
+                #expect(battery.issue == nil && summary?.percent == 76)
+                #expect(summary?.source.contains("模拟") == true)
+            }
+            #expect(await session.services.operations == calls + ["prepare:\(device.id)"])
+            #expect(observations == 1)
+            session.disconnect()
+            #expect(manager.batteryReadouts.isEmpty)
+        }
+    }
+
+    @Test @MainActor func dpiStagePreviewKeepsANewerIndependentBatteryReading() async throws {
+        let session = try OfflineScenarioSession()
+        await session.load(.mouse)
+        let manager = session.manager, device = try #require(manager.devices.first)
+        let baseline = try #require(manager.mouseReadouts[device.id]?.dpi)
+        let independent = await manager.readBattery(for: device.id)
+        #expect(independent?.percent == 15)
+        await manager.prepareDPIStageSwitch(for: device.id, baseline: baseline, stage: 2)
+        let plan = try #require(manager.pendingDPIChanges[device.id])
+        #expect(manager.batteryReadouts[device.id] == independent)
+        await manager.confirmDPIChange(for: device.id, planID: plan.id)
+        #expect(manager.mouseReadouts[device.id]?.dpi?.activeStage == 2)
+        #expect(manager.batteryReadouts[device.id] == independent)
+        #expect(manager.batterySummary(for: device)?.acquiredAt == independent?.acquiredAt)
+    }
+
     @Test @MainActor func batteryOnlyRefreshKeepsDPITimestampAndDiagnosticsAgreeWithUI() async throws {
         let session = try OfflineScenarioSession()
         await session.load(.mouse)

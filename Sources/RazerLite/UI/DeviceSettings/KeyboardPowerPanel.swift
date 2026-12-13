@@ -4,53 +4,59 @@ import RazerLiteCore
 struct KeyboardPowerPanel: View {
     let device: DeviceInfo
     @ObservedObject var manager: DeviceManager
-    private var busy: Bool { manager.isSuspended || manager.isDeviceBusy(device.id) }
-    private var battery: KeyboardPowerReading? { manager.keyboardBatteryReadouts[device.id] }
-    private var charging: KeyboardPowerReading? { manager.keyboardChargingReadouts[device.id] }
-    private var batteryText: String {
-        if let current = manager.batteryReadouts[device.id] {
-            return current.isValid ? current.percent.map { "\($0)%" } ?? "未取得" : "未取得"
-        }
-        return battery?.hasValue == true ? battery?.batteryPercent.map { "\($0)%" } ?? "未取得" : "未读取"
-    }
 
     var body: some View {
+        let assessment = manager.adapterAssessment(for: device)
+        let battery = assessment.capability("battery")?.session
+        let charging = assessment.capability("charging")?.session
         SurfaceCard {
-            VStack(alignment: .leading, spacing: 16) {
-                HStack {
-                    Label("电量", systemImage: "battery.100").font(.system(size: 13, weight: .medium))
-                    Spacer()
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 18) {
+                    powerField(.battery, session: battery)
+                    Divider().frame(height: 42)
+                    powerField(.charging, session: charging)
                     Button {
-                        Task { await refresh() }
-                    } label: { Label("刷新", systemImage: "arrow.clockwise") }
-                    .disabled(busy)
-                }
-                HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    Text(batteryText).font(.system(size: 32, weight: .light, design: .rounded)).monospacedDigit()
-                    if let state = charging?.chargingState, charging?.hasValue == true {
-                        Text(state.title).font(.system(size: 12)).foregroundStyle(.secondary)
+                        Task { await manager.refreshKeyboardPower(for: device.id, onlyMissing: false) }
+                    } label: {
+                        Label("刷新", systemImage: "arrow.clockwise")
                     }
-                    Spacer()
-                    if manager.readingKeyboardPowerIDs.contains(device.id) { ProgressView().controlSize(.small) }
+                    .disabled(manager.isSuspended || manager.isDeviceBusy(device.id))
+                    .help("重新读取电量和充电状态")
                 }
-                if let time = manager.batteryReadouts[device.id]?.acquiredAt ?? battery?.readAt {
-                    Text("读取于 \(time.formatted(date: .omitted, time: .standard))")
-                        .font(.system(size: 10)).foregroundStyle(.secondary)
-                }
-                if let issue = manager.batteryReadouts[device.id]?.issue ?? battery?.issue ?? charging?.issue {
-                    Text(issue.message).font(.system(size: 11)).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                failure(.battery, session: battery)
+                failure(.charging, session: charging)
             }
         }
         .task(id: "\(device.id)-\(manager.isSuspended)") {
-            guard await manager.waitUntilAvailable(for: device.id) else { return }
-            if manager.batteryReadouts[device.id] == nil && battery == nil { await refresh() }
+            await manager.refreshKeyboardPower(for: device.id, onlyMissing: true)
         }
     }
 
-    private func refresh() async {
-        await manager.readKeyboardPower(for: device.id, field: .battery)
-        if !Task.isCancelled { await manager.readKeyboardPower(for: device.id, field: .charging) }
+    private func powerField(_ field: KeyboardPowerField, session: CapabilitySession?) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                Label(field.title, systemImage: field == .battery ? "battery.100" : "bolt")
+                if let session, session.state == .succeeded, let time = session.at {
+                    Text(time.formatted(date: .omitted, time: .standard))
+                        .monospacedDigit().help(time.formatted(date: .abbreviated, time: .standard))
+                }
+            }
+            .font(.system(size: 11)).foregroundStyle(.secondary)
+            if let value = session?.value {
+                Text(value).font(.system(size: 18, weight: .medium, design: .rounded)).monospacedDigit()
+            } else {
+                Text(session?.state.title ?? "当前不可用").font(.system(size: 13)).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private func failure(_ field: KeyboardPowerField, session: CapabilitySession?) -> some View {
+        if let session, session.state == .failed {
+            Label("\(field.title) · \(session.detail)", systemImage: "exclamationmark.circle")
+                .font(.system(size: 11)).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }

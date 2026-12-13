@@ -122,6 +122,30 @@ struct BatterySummaryLifecycleTests {
         }
     }
 
+    @Test func interfaceChangeAfterSuccessfulReadExpiresTheSampleEvenIfOriginalInterfacesReturn() async throws {
+        let discovery = SummaryDiscovery(), reader = SummaryBatteryReader()
+        let manager = DeviceManager(discovery: discovery, batteryReader: reader)
+        manager.start()
+        defer { manager.stop() }
+        let original = try #require(manager.devices.first)
+        let task = Task { await manager.readBattery(for: original.id) }
+        await reader.waitForCall(1)
+        await reader.finish(.init(deviceID: original.id, interfaceIDs: original.interfaces.map(\.id).sorted(),
+            backend: .viperV4USB, percent: 63, acquiredAt: .now, source: .device, issue: nil))
+        #expect(await task.value?.percent == 63)
+        discovery.refresh()
+        #expect(manager.cardSummary(for: original).batteryPercent == 63)
+        for interfaces in [original.interfaces + [inputInterface()], original.interfaces] {
+            discovery.interfaces = interfaces
+            discovery.refresh()
+            let current = try #require(manager.devices.first)
+            #expect(manager.batteryReadouts[original.id] == nil)
+            #expect(manager.readSummary(for: original.id).state == .discovered)
+            let card = manager.cardSummary(for: current)
+            #expect(card.batteryPercent == nil && card.battery?.previous?.value == "63%")
+        }
+    }
+
     @Test func anotherHIDInterfaceArrivingDuringBatteryReadCannotRestoreOldBattery() async throws {
         let discovery = SummaryDiscovery(), reader = SummaryBatteryReader()
         let manager = DeviceManager(discovery: discovery, mouseReader: SummaryMouseReader(), batteryReader: reader)

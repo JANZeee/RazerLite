@@ -235,6 +235,9 @@ public final class DeviceManager: ObservableObject {
               result.deviceID == deviceID, result.interfaceID == interface.id else { return }
         pollingReadouts[deviceID] = result
         pollingReadingInterfaces[deviceID] = currentInterface
+        if result.issue == nil, result.configuredHertz != nil {
+            pollingWriteErrors.removeValue(forKey: deviceID)
+        }
         rememberSuccessfulReadings(for: device, fields: ticket.operation.fields)
         if let issue = result.issue {
             record("\(device.product) · 回报率：\(issue.message)", isError: true, presentError: false)
@@ -268,6 +271,7 @@ public final class DeviceManager: ObservableObject {
         } else { reading = result }
         keyboardBrightnessReadouts[deviceID] = reading
         brightnessReadingInterfaces[deviceID] = currentInterface
+        if reading.hasValue { brightnessWriteErrors.removeValue(forKey: deviceID) }
         rememberSuccessfulReadings(for: device, fields: ["brightness"])
         record(reading.issue.map { "亮度读取失败：\($0.message)" } ?? "\(device.product) 亮度配置已读取。",
                isError: reading.issue != nil, presentError: false)
@@ -295,6 +299,25 @@ public final class DeviceManager: ObservableObject {
             record("\(device.product) · 充电状态：\(issue.message)", isError: true, presentError: false)
         } else {
             record("\(device.product) 充电状态读取完成。")
+        }
+    }
+
+    /// Opening the overview fills gaps only. A failed attempt remains visible until an explicit refresh.
+    public func refreshKeyboardPower(for deviceID: String, onlyMissing: Bool) async {
+        guard let generation = operations.generation(for: deviceID),
+              let device = devices.first(where: { $0.id == deviceID }),
+              KeyboardPowerReadService.canRead(device) else { return }
+        for field in [KeyboardPowerField.battery, .charging] {
+            guard await waitUntilAvailable(for: deviceID),
+                  operations.generation(for: deviceID) == generation else { return }
+            if onlyMissing {
+                switch field {
+                case .battery where batteryReadouts[deviceID] != nil || keyboardBatteryReadouts[deviceID] != nil: continue
+                case .charging where keyboardChargingReadouts[deviceID] != nil: continue
+                default: break
+                }
+            }
+            await readKeyboardPower(for: deviceID, field: field)
         }
     }
 
@@ -442,6 +465,20 @@ public final class DeviceManager: ObservableObject {
         }
     }
 
+    /// A DPI preview replaces the combined mouse sample without taking another battery reading.
+    /// Retain its original time and error, and never publish a second observation for the same sample.
+    private func retainMouseBattery(for device: DeviceInfo, interface: HIDInterface) {
+        guard batteryReadouts[device.id] == nil,
+              cancelledReadFields[device.id]?.contains("battery") != true,
+              let previous = mouseReadouts[device.id], previous.interfaceID == interface.id,
+              let expected = mouseReadingInterfaces[device.id],
+              ViperV4Adapter.isSameInterface(interface, expected: expected) else { return }
+        let issue = previous.issues.first { $0.field == "battery" || $0.field == "interface" }
+        guard previous.batteryPercent != nil || issue != nil else { return }
+        batteryReadouts[device.id] = .init(deviceID: device.id, interfaceIDs: device.interfaces.map(\.id).sorted(),
+            backend: .viperV4USB, percent: previous.batteryPercent, acquiredAt: previous.readAt, source: .device, issue: issue)
+    }
+
     private func prepareDPIChange(for deviceID: String, prepare: (DeviceInfo) async throws -> MouseDPIPlan) async {
         guard isMonitoring, !isSuspended, !Task.isCancelled, !operations.isBusy(deviceID),
               dpiRequests[deviceID] == nil, pendingDPIChanges[deviceID] == nil, pendingPollingChanges[deviceID] == nil, pendingBrightnessChanges[deviceID] == nil,
@@ -462,6 +499,7 @@ public final class DeviceManager: ObservableObject {
         dpiWriteResults.removeValue(forKey: deviceID)
         dpiResultInterfaces.removeValue(forKey: deviceID)
         hasRequestedQueries = true
+        retainMouseBattery(for: device, interface: interface)
         mouseReadouts.removeValue(forKey: deviceID)
         mouseReadingInterfaces.removeValue(forKey: deviceID)
         do {
@@ -658,9 +696,15 @@ public final class DeviceManager: ObservableObject {
             pollingWriteErrors[deviceID] = "控制结果身份不匹配；操作结果不确定，请重新读取。"
             return
         }
+        guard result.outcome != .verified || (result.attemptedWrite && result.readback == plan.after) else {
+            let message = "回报率读回与目标不一致，请重新读取。"
+            pollingWriteErrors[deviceID] = message
+            record(message, isError: true, presentError: false)
+            return
+        }
         pollingWriteResults[deviceID] = result
         pollingResultInterfaces[deviceID] = plan.interface
-        if result.outcome == .verified, let hertz = result.readback, hertz == plan.after {
+        if result.outcome == .verified, let hertz = result.readback {
             pollingReadouts[deviceID] = .init(deviceID: deviceID, interfaceID: plan.interface.id,
                 readAt: result.completedAt, configuredHertz: hertz, issue: nil)
             pollingReadingInterfaces[deviceID] = plan.interface
@@ -859,6 +903,12 @@ public final class DeviceManager: ObservableObject {
         for id in changed { lastSuccessfulReadings.removeValue(forKey: id); cancelledReadFields.removeValue(forKey: id); batteryReadouts.removeValue(forKey: id) }
         syncOperationActivity()
         let connected = Dictionary(uniqueKeysWithValues: devices.map { ($0.id, $0) })
+        // A non-control interface can appear without changing the control session.
+        // Never revive a standalone reading if that interface disappears again.
+        batteryReadouts = batteryReadouts.filter { id, reading in
+            guard let device = connected[id] else { return false }
+            return reading.matches(device)
+        }
         let lighting = Dictionary(uniqueKeysWithValues: devices.compactMap { device in
             ReclusaLightingAdapter.controlInterface(in: device).map { (device.id, $0) }
         })
@@ -991,12 +1041,23 @@ public final class DeviceManager: ObservableObject {
     }
 
     public func batterySummary(for device: DeviceInfo) -> MenuBatterySummary? {
-        guard adapterAssessment(for: device).capability("battery")?.session.state == .succeeded else { return nil }
+        batterySummary(for: device, assessment: adapterAssessment(for: device))
+    }
+
+    public func cardSummary(for device: DeviceInfo) -> DeviceCardSummary {
+        let assessment = adapterAssessment(for: device)
+        return DeviceCardSummary(assessment: assessment, batteryReading: batterySummary(for: device, assessment: assessment))
+    }
+
+    private func batterySummary(for device: DeviceInfo, assessment: AdapterAssessment) -> MenuBatterySummary? {
+        guard assessment.capability("battery")?.session.state == .succeeded else { return nil }
         if let reading = batteryReadouts[device.id] {
             guard reading.isValid, let percent = reading.percent else { return nil }
             return .init(percent: percent, source: isSimulation ? "模拟服务 · 非硬件证据" : reading.source.title, acquiredAt: reading.acquiredAt)
         }
-        return MenuBatterySummary.choose(mouse: mouseReadouts[device.id], system: systemBatteryReadings[device.id], keyboard: keyboardBatteryReadouts[device.id])
+        guard let summary = MenuBatterySummary.choose(mouse: mouseReadouts[device.id], system: systemBatteryReadings[device.id],
+                                                       keyboard: keyboardBatteryReadouts[device.id]) else { return nil }
+        return isSimulation ? .init(percent: summary.percent, source: "模拟服务 · 非硬件证据", acquiredAt: summary.acquiredAt) : summary
     }
 
     /// An explicit action, or the opt-in scheduler after its separate hardware acceptance gate.

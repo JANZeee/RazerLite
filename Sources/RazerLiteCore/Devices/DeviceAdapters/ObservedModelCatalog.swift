@@ -4,6 +4,7 @@ import Foundation
 /// Never referenced by transport, protocol selection or device-write authorization.
 public enum ObservedModelCatalog {
     public static let entries: [RazerModelReference] = [
+        .init(productID: 0x02D8, name: "Razer Huntsman Signature Edition", kind: .keyboard, source: .localObservation),
         .init(productID: 0x02F5, name: "Razer Reclusa Mini 65%", kind: .keyboard, source: .localObservation)
     ]
 

@@ -33,6 +33,47 @@ private actor DeferredKeyboardReader: KeyboardPowerReadingService {
 }
 
 struct KeyboardPowerManagerTests {
+    #if DEBUG
+    @Test @MainActor func openingOverviewAfterMenuBatteryReadOnlyRequestsMissingCharging() async throws {
+        let session = try OfflineScenarioSession()
+        await session.load(.observedKeyboard)
+        let manager = session.manager, device = try #require(manager.devices.first)
+        let battery = await manager.readBattery(for: device.id)
+        #expect(battery?.percent == 78 && manager.keyboardChargingReadouts.isEmpty)
+        let calls = await session.services.operations
+        await manager.refreshKeyboardPower(for: device.id, onlyMissing: true)
+        await manager.refreshKeyboardPower(for: device.id, onlyMissing: true)
+        #expect(await session.services.operations == calls + ["keyboard-charging:\(device.id)"])
+        #expect(manager.batteryReadouts[device.id] == battery)
+        let charging = try #require(manager.keyboardChargingReadouts[device.id])
+        let assessment = manager.adapterAssessment(for: device)
+        #expect(assessment.capability("battery")?.session.at == battery?.acquiredAt)
+        #expect(assessment.capability("charging")?.session.at == charging.readAt)
+        #expect(charging.chargingState == .charging)
+
+        let beforeRefresh = await session.services.operations
+        await manager.refreshKeyboardPower(for: device.id, onlyMissing: false)
+        #expect(await session.services.operations == beforeRefresh + ["keyboard-battery:\(device.id)", "keyboard-charging:\(device.id)"])
+        #expect(manager.batteryReadouts.isEmpty && manager.keyboardBatteryReadouts[device.id]?.batteryPercent == 78)
+    }
+
+    @Test @MainActor func aPowerRefreshDoesNotContinueAcrossWakeOrCancellation() async throws {
+        for wake in [false, true] {
+            let session = try OfflineScenarioSession()
+            await session.load(.observedKeyboard)
+            let manager = session.manager, id = try #require(manager.devices.first?.id)
+            await session.services.configure(.reading)
+            let task = Task { await manager.refreshKeyboardPower(for: id, onlyMissing: true) }
+            await session.services.waitForPendingRead()
+            if wake { manager.suspend(); manager.resume() } else { task.cancel() }
+            await session.services.configure(.observedKeyboard)
+            await task.value
+            #expect(await session.services.operations == ["keyboard-battery:\(id)"])
+            #expect(manager.keyboardBatteryReadouts.isEmpty && manager.keyboardChargingReadouts.isEmpty)
+        }
+    }
+    #endif
+
     private func reading(_ device: DeviceInfo, field: KeyboardPowerField, fail: Bool = false) -> KeyboardPowerReading {
         KeyboardPowerReading(deviceID: device.id, interfaceID: device.interfaces[0].id, field: field, readAt: Date(),
             batteryPercent: field == .battery && !fail ? 0 : nil,
@@ -56,8 +97,9 @@ struct KeyboardPowerManagerTests {
         #expect(manager.readSummary(for: device.id).state == .reading)
         await reader.finish(reading(device, field: .battery, fail: true)); await battery.value
         #expect(manager.readSummary(for: device.id).state == .unconfirmed)
-        let charging = Task { await manager.readKeyboardPower(for: device.id, field: .charging) }
+        let charging = Task { await manager.refreshKeyboardPower(for: device.id, onlyMissing: true) }
         await reader.waitForCall(2)
+        #expect(await reader.fields == [.battery, .charging])
         #expect(manager.adapterAssessment(for: device).capability("charging")?.session.state == .reading)
         #expect(manager.adapterAssessment(for: device).capability("battery")?.session.state == .failed)
         await reader.finish(reading(device, field: .charging)); await charging.value

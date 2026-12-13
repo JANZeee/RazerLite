@@ -96,13 +96,19 @@ struct DevicePageContent: View {
         return result
     }
     private var selectedPage: DevicePage { pages.contains(state.page) ? state.page : .overview }
+    private var displayName: String {
+        device.presentation.name + DeviceDashboard.suffix(for: device, in: dpiManager?.devices ?? [])
+    }
+    private var showsKeyboardPower: Bool {
+        selectedPage == .overview && dpiManager != nil && KeyboardPowerReadService.canRead(device)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack(spacing: 8) {
                 Text("设备").foregroundStyle(.secondary)
                 Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold)).foregroundStyle(.tertiary)
-                Text(device.presentation.name).fontWeight(.medium)
+                Text(displayName).fontWeight(.medium)
                     .lineLimit(1).truncationMode(.middle).layoutPriority(-1).help(device.product)
                 Spacer()
                 SmallBadge(title: device.isVirtual ? "虚拟设备" : summary.state.title,
@@ -111,7 +117,7 @@ struct DevicePageContent: View {
                            dot: true)
                     .help(summary.state.detail).accessibilityHint(summary.state.detail)
                     .fixedSize(horizontal: true, vertical: false)
-                if let dpiManager, !DeviceReadRegistry.backends(for: device).isEmpty, !SystemBatteryService.canRead(device) {
+                if let dpiManager, !showsKeyboardPower, !DeviceReadRegistry.backends(for: device).isEmpty, !SystemBatteryService.canRead(device) {
                     Button { Task { await dpiManager.readBattery(for: device.id) } } label: {
                         Label("读取电量", systemImage: "battery.100")
                     }
@@ -137,10 +143,6 @@ struct DevicePageContent: View {
                     }
                     .disabled(isReadingSystemBattery || (dpiManager?.isSuspended == true || dpiManager?.drainingOperationIDs.contains(device.id) == true || dpiManager?.readingBatteryIDs.contains(device.id) == true))
                     .help("按需读取 macOS 发布的电量，显示系统缓存；不修改设备设置")
-                } else if let dpiManager, DeviceReadRegistry.backends(for: device).isEmpty {
-                    Button { dpiManager.refresh() } label: {
-                        Label("刷新信息", systemImage: "arrow.clockwise").font(.system(size: 11))
-                    }.help("读取系统发布的 VID/PID、连接方式与 HID 接口；不发送厂商命令")
                 }
             }.font(.system(size: 12))
             HStack(spacing: 5) {
@@ -158,7 +160,7 @@ struct DevicePageContent: View {
                 }
                 Spacer(minLength: 0)
             }.padding(4).background(theme.line.opacity(0.5), in: RoundedRectangle(cornerRadius: 11))
-            if let time = summary.lastResultAt {
+            if let time = summary.lastResultAt, !showsKeyboardPower {
                 Text("更新于 \(time.formatted(date: .omitted, time: .standard))")
                     .font(.system(size: 10)).foregroundStyle(.secondary)
                     .help("最近一次查询完成或失败的时间；各项读数保留自己的取得时间")
@@ -170,7 +172,7 @@ struct DevicePageContent: View {
             if let dpiManager {
                 PreviousReadingsView(assessment: dpiManager.adapterAssessment(for: device))
             }
-            if let issue = dpiManager?.batteryReadouts[device.id]?.issue {
+            if !showsKeyboardPower, let issue = dpiManager?.batteryReadouts[device.id]?.issue {
                 Label(issue.message, systemImage: "exclamationmark.circle").font(.system(size: 11)).foregroundStyle(.secondary)
             }
             if isReading || !visibleMouseIssues.isEmpty { readStatus }
@@ -244,12 +246,14 @@ struct DevicePageContent: View {
                 VStack(alignment: .leading, spacing: 13) {
                     Text(device.isVirtual ? "系统设备" : device.kind.title)
                         .font(.system(size: 10, weight: .semibold)).tracking(2).foregroundStyle(theme.accent)
-                    Text(device.presentation.name).font(.system(size: 28, weight: .semibold))
+                    Text(displayName).font(.system(size: 28, weight: .semibold))
                         .tracking(-0.8).lineLimit(2).minimumScaleFactor(0.8)
-                    Text(device.presentation.subtitle).font(.system(size: 13)).foregroundStyle(.secondary)
-                    HStack(spacing: 7) {
-                        SmallBadge(title: device.transport)
-                    }.padding(.top, 4)
+                    if device.isVirtual || !device.presentation.subtitle.contains(device.transport) {
+                        Text(device.presentation.subtitle).font(.system(size: 13)).foregroundStyle(.secondary)
+                    }
+                    if !device.isVirtual {
+                        SmallBadge(title: device.transport).padding(.top, 4)
+                    }
                 }.frame(maxWidth: .infinity, alignment: .leading)
                 VStack(spacing: 0) {
                     if device.isVirtual {
@@ -273,15 +277,23 @@ struct DevicePageContent: View {
                     .fill(LinearGradient(colors: [theme.accent.opacity(0.025), theme.accent.opacity(0.065)], startPoint: .leading, endPoint: .trailing))
             }
             .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(theme.line) }
-            HStack(spacing: 0) {
-                metric("连接方式", value: device.transport, detail: device.isVirtual ? "系统发布的属性" : "系统已识别", icon: "cable.connector")
-                Rectangle().fill(theme.line).frame(width: 1, height: 50)
-                metric("电池电量", value: batterySummary.map { "\($0.percent)%" } ?? "—",
-                       detail: batterySummary?.source ?? (dpiManager?.capabilityActivity(for: device.id).reading.contains("battery") == true ? "正在读取" : "未取得"),
-                       icon: "battery.100", acquiredAt: batterySummary?.acquiredAt)
+            if !showsKeyboardPower && !DeviceReadRegistry.backends(for: device).isEmpty {
+                let battery = batterySummary
+                HStack(spacing: 0) {
+                    metric("电池电量", value: battery.map { "\($0.percent)%" } ?? "—",
+                           detail: battery?.source ?? (dpiManager?.capabilityActivity(for: device.id).reading.contains("battery") == true ? "正在读取" : "未取得"),
+                           icon: battery.map { batterySymbol($0.percent) } ?? "battery.0", acquiredAt: battery?.acquiredAt)
+                    if MouseReadService.canRead(device) {
+                        Divider().frame(height: 50)
+                        metric("灵敏度", value: telemetry?.dpi.map {
+                            $0.current.x == $0.current.y ? "\($0.current.x) DPI" : "\($0.current.x) / \($0.current.y) DPI"
+                        } ?? "—", detail: telemetry?.dpi.map { "第 \($0.activeStage) 档" } ?? "未取得",
+                            icon: "scope", acquiredAt: telemetry?.dpi == nil ? nil : telemetry?.readAt)
+                    }
+                }
+                .padding(.vertical, 18).background(theme.surface, in: RoundedRectangle(cornerRadius: 14))
+                .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(theme.line) }
             }
-            .padding(.vertical, 18).background(theme.surface, in: RoundedRectangle(cornerRadius: 14))
-            .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(theme.line) }
             if ChargingReadService.canRead(device) {
                 ChargingStatusPanel(reading: charging, isReading: isReadingCharging,
                                     disabled: isReading || isReadingPolling || (dpiManager?.isSuspended == true || dpiManager?.drainingOperationIDs.contains(device.id) == true || dpiManager?.readingBatteryIDs.contains(device.id) == true)
@@ -303,13 +315,24 @@ struct DevicePageContent: View {
                     }
                 }
             } else if ReclusaBrightnessReadService.canRead(device) {
-                FeatureTile(title: "灯光", icon: "sun.max", headline: "键盘亮度",
-                            detail: "拖动亮度条即可调整", badge: dpiManager?.keyboardBrightnessReadouts[device.id]?.hasValue == true ? "已读取" : "未读取") {
+                let brightness = dpiManager?.keyboardBrightnessReadouts[device.id]
+                FeatureTile(title: "键盘设置", icon: "sun.max", headline: "亮度与回报率",
+                            detail: "拖动亮度条即可调整", badge: brightness?.hasValue == true ? brightness?.percent.map { "亮度 \($0)%" } ?? "已读取" : "未读取") {
                     state.page = .controls
                 }
             } else if DeviceReadRegistry.backends(for: device).isEmpty && !device.isVirtual {
-                Text("已识别设备，设置功能尚未适配。")
-                    .font(.callout).foregroundStyle(.secondary)
+                SurfaceCard {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("仅设备信息").font(.system(size: 14, weight: .medium))
+                            Text(device.hasSynapseWebFallback ? "本机尚未适配灯光和回报率，可在支持 WebHID 的浏览器中配置。" : "此连接尚未适配设备控制。")
+                                .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer()
+                        if device.hasSynapseWebFallback { SynapseWebLink() }
+                        else { Button("查看接口") { state.page = .information } }
+                    }
+                }
             }
 
         }

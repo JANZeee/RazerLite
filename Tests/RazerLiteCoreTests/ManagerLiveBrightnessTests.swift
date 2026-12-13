@@ -243,7 +243,8 @@ struct ManagerLiveBrightnessTests {
     @Test func failuresAndMalformedSuccessClearQueuedTargetsWithoutPublishingSuccess() async throws {
         for mode in 0..<3 {
             let writer = ManagerLiveBrightnessWriter()
-            let manager = DeviceManager(discovery: ManagerLiveBrightnessDiscovery(), liveBrightnessService: writer)
+            let manager = DeviceManager(discovery: ManagerLiveBrightnessDiscovery(), brightnessReader: ManagerLiveBrightnessReader(),
+                                        liveBrightnessService: writer)
             manager.start()
             let device = try #require(manager.devices.first)
             manager.setKeyboardBrightness(for: device.id, percent: 40)
@@ -257,6 +258,11 @@ struct ManagerLiveBrightnessTests {
             #expect(manager.brightnessWriteResults[device.id]?.outcome != .verified)
             if mode != 0 { #expect(manager.brightnessWriteErrors[device.id] != nil) }
             #expect(manager.lastSuccessfulReadings[device.id]?["brightness"] == nil)
+            await manager.readKeyboardBrightness(for: device.id)
+            #expect(manager.keyboardBrightnessReadouts[device.id]?.percent == 100)
+            #expect(manager.brightnessWriteErrors[device.id] == nil)
+            #expect(manager.brightnessWriteResults[device.id]?.outcome != .verified)
+            #expect(await writer.values == [40])
             manager.stop()
         }
     }

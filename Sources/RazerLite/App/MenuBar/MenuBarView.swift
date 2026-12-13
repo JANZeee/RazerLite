@@ -15,10 +15,17 @@ struct MenuBarView: View {
                 Text("连接：\(device.transport)")
                 batteryItems(for: device)
                 Divider()
+                if MouseReadService.canRead(device) || ReclusaBrightnessReadService.canRead(device) {
+                    Button(device.presentation.isKeyboard ? "亮度与回报率…" : "DPI 与回报率…") {
+                        guard manager.physicalDevices.contains(device) else { return }
+                        workspace.select(device, page: .controls)
+                        openDeviceWindow()
+                    }
+                }
                 Button("打开设备详情") {
+                    guard manager.physicalDevices.contains(device) else { return }
                     workspace.select(device)
-                    openWindow(id: "devices")
-                    NSApp.activate(ignoringOtherApps: true)
+                    openDeviceWindow()
                 }
             }
         }
@@ -51,7 +58,8 @@ struct MenuBarView: View {
     }
 
     private func deviceTitle(_ device: DeviceInfo) -> String {
-        device.product + (batterySummary(device).map { " · \($0.percent)%" } ?? "")
+        device.product + DeviceDashboard.suffix(for: device, in: manager.physicalDevices)
+            + (batterySummary(device).map { " · \($0.percent)%" } ?? "")
     }
 
     private func batterySummary(_ device: DeviceInfo) -> MenuBatterySummary? { manager.batterySummary(for: device) }
@@ -101,7 +109,7 @@ struct MenuBarView: View {
                     if options.isEmpty {
                         Text("\(device.presentation.name)：暂无本地预设")
                     } else {
-                        Menu(device.presentation.name) {
+                        Menu(device.presentation.name + DeviceDashboard.suffix(for: device, in: manager.physicalDevices)) {
                             ForEach(options) { profile in
                                 Button {
                                     select(profile, for: device)

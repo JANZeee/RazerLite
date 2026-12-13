@@ -37,6 +37,54 @@ struct ObservedModelCatalogTests {
         #expect(decoded.adapterAssessments?[device.id]?.sourceURL == AdapterManifestCatalog.reclusaLighting.sources.first?.url)
     }
 
+    @Test func huntsmanCompositeHasOnlyPassiveDiscoveryDespiteFeatureInterface() throws {
+        let name = "Razer Huntsman Signature Edition"
+        func observed(_ number: UInt64, page: Int, usage: Int, feature: Int? = nil, io: Int? = nil) -> HIDInterface {
+            .init(id: number, vendorID: 0x1532, productID: 0x02D8, product: name, manufacturer: nil,
+                  transport: "USB", locationID: nil, versionNumber: 0x0101, usbDeviceID: 100,
+                  usbInterfaceNumber: Int(number), usbDeviceRelease: 0x0101, primaryUsagePage: page,
+                  primaryUsage: usage, usages: [], maxInputReportSize: io, maxOutputReportSize: io,
+                  maxFeatureReportSize: feature, registryClass: "Fixture", observedDrivers: [], isVirtual: false)
+        }
+        let devices = DeviceInfo.group([
+            observed(0, page: 1, usage: 6), observed(1, page: 1, usage: 6),
+            observed(2, page: 1, usage: 2), observed(3, page: 0x0C, usage: 1, feature: 90),
+            observed(5, page: 0xFF00, usage: 0, io: 64)
+        ])
+        #expect(devices.count == 1)
+        let device = try #require(devices.first)
+        #expect(device.kind == .keyboard)
+        #expect(device.modelReference?.name == name)
+        #expect(device.modelReference?.source == .localObservation)
+        #expect(RazerModelCatalog.lookup(vendorID: 0x1532, productID: 0x02D8) == nil)
+        #expect(DeviceReadRegistry.backends(for: device).isEmpty)
+        #expect(AdapterManifestCatalog.manifest(for: device) == nil)
+        #expect(!ReclusaBrightnessReadService.canRead(device))
+        #expect(PollingRateReadService.controlInterface(in: device) == nil)
+        let assessment = AdapterCatalog.assess(device)
+        #expect(!assessment.interfaceMatched)
+        #expect(assessment.sourceURL?.lastPathComponent == "OBSERVED_MODELS.md")
+        #expect(assessment.capabilities.filter(\.routeAvailable).map(\.id) == ["discovery"])
+    }
+
+    @Test func huntsmanObservationRequiresConsistentKeyboardIdentity() {
+        let name = "Razer Huntsman Signature Edition"
+        let keyboard = interface(0, pid: 0x02D8, name: name)
+        for candidate in [
+            interface(1, pid: 0x02D8, name: "Razer Huntsman V3 Pro"),
+            interface(1, pid: 0x02D8, name: name, transport: "Bluetooth"),
+            interface(1, pid: 0x02D8, name: name, usage: 1),
+            interface(1, pid: 0x02D8, name: name, virtual: true),
+            interface(1, pid: 0x02D8, vendor: 0x068E, name: name),
+            interface(1, pid: 0x02F5, name: name)
+        ] {
+            #expect(ObservedModelCatalog.lookup(DeviceInfo.group([candidate])[0]) == nil)
+        }
+        let mixed = DeviceInfo.group([keyboard, interface(3, usage: 1)])[0]
+        #expect(ObservedModelCatalog.lookup(mixed) == nil)
+        #expect(DeviceReadRegistry.backends(for: mixed).isEmpty)
+    }
+
     @Test func nearbyModelsNamesTransportsAndVirtualDevicesCannotBorrowObservation() {
         let candidates = [
             interface(1, pid: 0x02E3), interface(1, pid: 0x02F4), interface(1, vendor: 0x068E),
@@ -69,6 +117,7 @@ struct ObservedModelCatalogTests {
         #expect(RazerModelCatalog.entries.count == 273)
         let entries = AdapterCatalog.modelEntries
         #expect(Set(entries.map(\.productID)).count == entries.count)
+        #expect(entries.first { $0.productID == 0x02D8 }?.source == .localObservation)
         #expect(entries.first { $0.productID == 0x02F5 }?.source == .localObservation)
         #expect(entries.first { $0.productID == 0x00E6 }?.source == .adapterManifest)
         #expect(entries.first { $0.productID == 0x0203 }?.source == .openRazer)

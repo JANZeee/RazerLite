@@ -86,7 +86,8 @@ struct KeyboardLightingPanel: View {
         if let error = manager.brightnessWriteErrors[device.id] {
             Label(error, systemImage: "exclamationmark.circle")
                 .font(.system(size: 11)).foregroundStyle(.red)
-        } else if target == nil, let result = manager.brightnessWriteResults[device.id], result.outcome != .verified {
+        } else if target == nil, let result = manager.brightnessWriteResults[device.id], result.outcome != .verified,
+                  reading?.hasValue != true || (reading?.readAt ?? .distantPast) <= result.completedAt {
             Label(result.message, systemImage: "exclamationmark.triangle")
                 .font(.system(size: 11)).foregroundStyle(.orange)
                 .fixedSize(horizontal: false, vertical: true)

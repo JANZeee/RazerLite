@@ -54,7 +54,7 @@ public enum ModelReferenceSource: Sendable {
     public var url: URL {
         switch self {
         case .openRazer: RazerModelCatalog.sourceURL
-        case .localObservation: URL(string: "https://github.com/JANZeee/RazerLite/blob/main/docs/PHASE0112_RECLUSA_IDENTITY.md")!
+        case .localObservation: URL(string: "https://github.com/JANZeee/RazerLite/blob/main/docs/OBSERVED_MODELS.md")!
         case .adapterManifest: URL(string: "https://github.com/JANZeee/RazerLite/blob/main/Sources/RazerLiteCore/Devices/DeviceAdapters/AdapterManifest.swift")!
         }
     }
