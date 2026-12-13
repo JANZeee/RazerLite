@@ -169,23 +169,25 @@ public enum AdapterManifestCatalog {
         ])
 
     public static let huntsman = DeviceAdapterManifest(
-        id: "huntsman-signature-usb-brightness", name: "Huntsman Signature Edition · USB 试读",
+        id: "huntsman-signature-usb-brightness", name: "Huntsman Signature Edition · USB 只读",
         deviceKind: .keyboard, vendorIDs: [0x1532], productIDs: [0x02D8], transports: ["USB"], transportPrefix: nil,
         fingerprint: .init(interfaceNumber: 3, usagePage: 0x0C, usage: 1, inputBytes: 0, outputBytes: 0, featureBytes: 90),
-        firmwareScope: "仅尝试 USB 版本属性均为 0x0101 的已知接口组合。实际固件及命令响应待真机验证。",
+        firmwareScope: "仅限已核对的五接口 USB 布局，两项版本属性均为 0x0101。实际固件版本未查询，其他固件兼容性未知。",
         sources: [
             .init(url: URL(string: "https://apps.razer.com/synapse/products/728/mw/main.039a833a917e40d6e5e4.js")!,
                   revision: "1daa63ba4aec0c02323fbb79789b43b92c275de7bfa607209c1588c094723be2", scope: "产品 728 的 USB 标识、接口和机型配置"),
             .init(url: URL(string: "https://apps.razer.com/synapse/products/728/mw/6737.5dcc84de849ac7bac4d0.js")!,
-                  revision: "7aa38e06aae21e936d1f9436f52ad7cfb18acaa2d77ec2bba9bc5e8dd57538dc", scope: "键盘类选择、默认配置和灯区定义"),
+                  revision: "7aa38e06aae21e936d1f9436f52ad7cfb18acaa2d77ec2bba9bc5e8dd57538dc", scope: "键盘类选择、默认配置、灯区与调光调用"),
             .init(url: URL(string: "https://apps.razer.com/synapse/products/728/mw/3689.ed3344654365a007a41d.js")!,
                   revision: "90acd66bdccfb6697b2bddb60d0a6fc3eda84541e52405b36f514c587c012d51", scope: "基础事务序号初始化"),
             .init(url: URL(string: "https://apps.razer.com/synapse/products/728/mw/rzDevice25.f691a9c9ef363ddda896.js")!,
-                  revision: "f8f2372833de8e8960dbb52367a9fd4fa55f793bad55b5fbe92a7a19289319d7", scope: "有线事务序号、区域与亮度查询")
+                  revision: "f8f2372833de8e8960dbb52367a9fd4fa55f793bad55b5fbe92a7a19289319d7", scope: "有线事务号、灯区与亮度查询。亮度设置仅作静态核对")
         ],
         features: [
-            feature("brightness", .simulationTested, "仅手动查询配置 1 的背光亮度。已核对官方 728 模块，待真机验证。",
-                    ["docs/PHASE017_HUNTSMAN.md"], samples: ["Tests/RazerLiteCoreTests/HuntsmanBrightnessTests.swift"])
+            feature("brightness", .hardwareValidated, "2026-12-13T11:59:51Z 本机 02D8 返回配置 1、灯区 05、原始值 114（45%）。仅记录当时的配置，实际灯光与灯效未核实。",
+                    ["docs/PHASE0191_HUNTSMAN.md", "docs/PHASE017_HUNTSMAN.md"], samples: ["Tests/RazerLiteCoreTests/HuntsmanBrightnessTests.swift"]),
+            feature("brightnessWrite", .sourceReviewed, "已核对官方产品 728 的调光调用。尚未验证设置响应、可见效果或持久性，未开放写入。",
+                    ["docs/PHASE0191_HUNTSMAN.md"], implemented: false)
         ])
 
     public static let bluetooth = DeviceAdapterManifest(

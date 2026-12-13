@@ -65,3 +65,11 @@ xcrun swift scripts/measure-profiles.swift --also-hidden
 窗口出现后预热 5 秒，通过 `measure-native.py` 采样 30 秒。传入 `--also-hidden` 则请求隐藏该应用，等候 5 秒后再采样 30 秒。采样前后检查窗口是否仍存在且符合预期显示状态，期间不锁定前台。结果位于 `build/profile-window-<pid>.json` 和 `build/profile-hidden-<pid>.json`。隐藏保留已打开的窗口和内容。验证关闭主窗口、仅菜单栏常驻的开销仍应使用本文开头的步骤。
 
 见 [0.19.0 的测量数据和限制](PHASE019_PROFILES.md#资源采样)。
+
+## 反复显示与隐藏
+
+```sh
+xcrun swift scripts/measure-profiles.swift --also-hidden --cycles 3 --seconds 10
+```
+
+循环参数接受 1–20 次，每段采样 1–300 秒，另加 5 秒预热。多轮必须带 `--also-hidden`。同一进程每次切换后以窗口元数据核实状态，检查同一进程身份和测试文件未变，失败的区间不计入结果。记录在 `build/profile-<window或hidden>-<pid>[-cycleN].json`。实际对照见 [0.19.1 验收](PHASE0191_RECOVERY.md#性能观察)。

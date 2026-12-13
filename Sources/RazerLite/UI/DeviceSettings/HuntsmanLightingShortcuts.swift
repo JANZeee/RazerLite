@@ -27,9 +27,9 @@ struct HuntsmanBrightnessPanel: View {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 8) {
                             Text("灯光亮度").font(.headline)
-                            SmallBadge(title: available ? "实验性只读" : "暂不可读")
+                            SmallBadge(title: available ? "只读" : "暂不可读")
                         }
-                        Text(available ? "配置 1 的亮度值，实际灯光可能不同" : "无法核实 USB 接口或版本，可用下方快捷键调整")
+                        Text(available ? "配置 1 · 背光亮度，实际灯光可能不同" : "USB 接口或版本未匹配，可查看下方快捷键")
                             .font(.system(size: 11)).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -47,7 +47,7 @@ struct HuntsmanBrightnessPanel: View {
                             }
                         }
                         .disabled(busy).fixedSize()
-                        .help("手动查询亮度配置，尚待真机验证。不会修改灯光。")
+                        .help("仅查询配置 1 的背光亮度，不切换配置或调整灯光。")
                     } else {
                         Button("查看接口", action: showInformation).fixedSize()
                     }

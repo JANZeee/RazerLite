@@ -1,5 +1,7 @@
 // Developer-only Release measurement. Run from the repository root after build-app.sh release.
 // The original application, preferences and profile library are never edited.
+// Example: xcrun swift scripts/measure-profiles.swift --also-hidden --cycles 5 --seconds 6
+// Cycles sample the same instance and only unhide its existing window, never close/relaunch it.
 import AppKit
 import Foundation
 
@@ -38,7 +40,31 @@ func isAlive(_ pid: pid_t) -> Bool { kill(pid, 0) == 0 || errno != ESRCH }
     }
 }
 
+struct Options {
+    var hidden = false
+    var cycles = 1
+    var seconds = 30
+
+    init() throws {
+        var args = CommandLine.arguments.dropFirst().makeIterator()
+        while let flag = args.next() {
+            switch flag {
+            case "--also-hidden": hidden = true
+            case "--cycles":
+                guard let arg = args.next(), let n = Int(arg), (1...20).contains(n) else { throw CocoaError(.coderInvalidValue) }
+                cycles = n
+            case "--seconds":
+                guard let arg = args.next(), let n = Int(arg), (1...300).contains(n) else { throw CocoaError(.coderInvalidValue) }
+                seconds = n
+            default: throw CocoaError(.coderInvalidValue)
+            }
+        }
+        guard cycles == 1 || hidden else { throw CocoaError(.coderInvalidValue) }
+    }
+}
+
 @MainActor func measure() async throws {
+    let options = try Options()
     let fm = FileManager.default
     let root = URL(fileURLWithPath: fm.currentDirectoryPath)
     let build = root.appendingPathComponent("build")
@@ -104,28 +130,47 @@ func isAlive(_ pid: pid_t) -> Bool { kill(pid, 0) == 0 || errno != ESRCH }
         try await Task.sleep(for: .milliseconds(20))
     }
     let elapsed = ProcessInfo.processInfo.systemUptime - start
-    try await Task.sleep(for: .seconds(5))
-    guard isAlive(pid), hasMainWindow(pid) else { throw CocoaError(.userCancelled) }
-    let output = build.appendingPathComponent("profile-window-\(pid).json")
-    try run("/usr/bin/env", ["python3", "scripts/measure-native.py", String(pid),
-                             "--seconds", "30", "--output", output.path])
-    guard isAlive(pid), hasMainWindow(pid), try Data(contentsOf: file) == fixture else {
-        throw CocoaError(.userCancelled)
-    }
-    print("Window on screen after \(elapsed) s. Samples: \(output.path)")
-    if CommandLine.arguments.contains("--also-hidden") {
-        let sent = process.hide()
-        try await Task.sleep(for: .seconds(5))
-        guard isAlive(pid), hasMainWindow(pid, visible: false), !hasMainWindow(pid) else {
-            print("Could not confirm that the window is off screen (hide returned \(sent)). No hidden sample.")
-            throw CocoaError(.userCancelled)
+    print("Window on screen after \(elapsed) s.")
+    var identity: NSArray?
+    var medians: [String: [Double]] = [:]
+    for cycle in 1...options.cycles {
+        for visible in options.hidden ? [true, false] : [true] {
+            let state = visible ? "window" : "hidden"
+            let suffix = cycle == 1 ? "" : "-cycle\(cycle)"
+            let output = build.appendingPathComponent("profile-\(state)-\(pid)\(suffix).json")
+            guard isAlive(pid) else { throw CocoaError(.userCancelled) }
+            if !visible || cycle > 1 {
+                let sent = visible ? process.activate(options: [.activateAllWindows]) : process.hide()
+                // NSRunningApplication state can lag in a script. Check the actual
+                // window list after settling, even if the request reports false.
+                print("Request visibility \(visible) returned \(sent).")
+            }
+            try await Task.sleep(for: .seconds(5))
+            func verifyState() throws {
+                guard isAlive(pid), hasMainWindow(pid, visible: false), hasMainWindow(pid) == visible,
+                      try Data(contentsOf: file) == fixture else {
+                    print("Unexpected state for cycle \(cycle), \(state). Discard this sample.")
+                    throw CocoaError(.userCancelled)
+                }
+            }
+            try verifyState()
+            try run("/usr/bin/env", ["python3", "scripts/measure-native.py", String(pid),
+                                     "--seconds", String(options.seconds), "--output", output.path])
+            try verifyState()
+            guard let result = try JSONSerialization.jsonObject(with: Data(contentsOf: output)) as? [String: Any],
+                  let processKey = result["identity"] as? NSArray,
+                  identity == nil || identity == processKey,
+                  let median = result["physicalFootprintBytesMedian"] as? Double else {
+                throw CocoaError(.coderInvalidValue)
+            }
+            identity = processKey
+            medians[state, default: []].append(median)
+            print("Cycle \(cycle), \(state), \(median / 1_048_576) MiB median. Samples: \(output.path)")
         }
-        let hidden = build.appendingPathComponent("profile-hidden-\(pid).json")
-        try run("/usr/bin/env", ["python3", "scripts/measure-native.py", String(pid),
-                                 "--seconds", "30", "--output", hidden.path])
-        guard isAlive(pid), hasMainWindow(pid, visible: false), !hasMainWindow(pid),
-              try Data(contentsOf: file) == fixture else { throw CocoaError(.userCancelled) }
-        print("Window off screen after hide request, not closed. Samples: \(hidden.path)")
+    }
+    for state in ["window", "hidden"] {
+        guard let values = medians[state], let first = values.first, let last = values.last, values.count > 1 else { continue }
+        print("\(state) medians (MiB): \(values.map { $0 / 1_048_576 }). First to last: \((last - first) / 1_048_576) MiB.")
     }
 }
 

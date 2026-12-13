@@ -55,7 +55,7 @@ struct CapabilityValidationView: View {
                 }
                 try await validateBatteryDashboard(in: directory)
                 try await validateProfiles(in: directory)
-                try Data("Capabilities, battery dashboard, profile library, previews and confirmation rendered with synthetic services only. Connection-check JSON is included. Native scrolling, disclosure, toolbar, menu and export interactions require separate verification.\n".utf8)
+                try Data("Capabilities, battery dashboard, profile library, backup/recovery, previews and confirmation rendered with synthetic services only. Connection-check JSON is included. Native scrolling, disclosure, toolbar, menu and export interactions require separate verification.\n".utf8)
                     .write(to: directory.appendingPathComponent("success.txt"))
             } catch {
                 try? Data(error.localizedDescription.utf8).write(to: directory.appendingPathComponent("error.txt"))
@@ -86,6 +86,9 @@ struct CapabilityValidationView: View {
         let incoming = try profiles.exportData(for: [night,
             DeviceProfile(id: game.id, name: "设计", target: .viperV4ProDPI, x: 1200, y: 900),
             DeviceProfile(name: "阅读", target: .reclusaMini65USB, brightnessPercent: 40)])
+        let previous = try profiles.previewRecovery()
+        guard previous.current == .valid, previous.replaced.map(\.id) == [game.id],
+              previous.profiles.contains(where: { $0.id == night.id }) else { throw CocoaError(.coderInvalidValue) }
         let checked = try profiles.inspectImport(incoming)
         guard checked.items.map(\.action) == [.skip, .copy, .add] else { throw CocoaError(.coderInvalidValue) }
         for (name, scheme) in [("light", ColorScheme.light), ("dark", .dark)] {
@@ -100,6 +103,7 @@ struct CapabilityValidationView: View {
             }
             try shot(LocalProfileLibraryView(profiles: profiles, manager: manager, workspace: workspace)
                 .frame(width: 700, height: 520), "library")
+            try shot(ProfileRecoverySheet(preview: previous) { }, "recovery")
             try shot(LocalProfileEditor(profile: night) { _ in }, "editor")
             try shot(LocalProfileImportSheet(profiles: profiles, preview: checked) { _ in }, "import")
             for item in [nightPreview, gamePreview] {
@@ -112,6 +116,8 @@ struct CapabilityValidationView: View {
                          device.kind == .keyboard ? "keyboard" : "mouse")
             }
         }
+        guard await session.operationLog == before else { throw CocoaError(.coderInvalidValue) }
+        try validateDamagedLibrary(directory, workspace: workspace)
         guard await session.operationLog == before else { throw CocoaError(.coderInvalidValue) }
         let review = try await nightPreview.prepare(.brightness(25), in: manager, profiles: profiles)
         defer { review.cancel(in: manager) }
@@ -143,6 +149,29 @@ struct CapabilityValidationView: View {
         try await Task.sleep(for: .milliseconds(200))
         guard workspace.navigationRequest == nil, await session.operationLog == idle,
               manager.batterySummary(for: fresh) == nil else { throw CocoaError(.coderInvalidValue) }
+    }
+
+    @MainActor private func validateDamagedLibrary(_ directory: URL, workspace: AppWorkspace) throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("profiles.json")
+        let service = ProfileService(storageURL: file)
+        let item = try service.create(name: "夜间", target: .reclusaMini65USB, brightnessPercent: 25)
+        let original = Data("{".utf8)
+        try original.write(to: file, options: .atomic)
+        let damaged = ProfileService(storageURL: file)
+        guard !damaged.canModify else { throw CocoaError(.coderInvalidValue) }
+        let view = VStack(alignment: .leading, spacing: 0) {
+            Label("模拟数据", systemImage: "testtube.2").font(.caption).foregroundStyle(.orange)
+                .padding(.leading, 28).padding(.top, 14)
+            LocalProfileLibraryView(profiles: damaged, manager: session.manager, workspace: workspace)
+                .frame(width: 700, height: 410)
+        }.background(RazerTheme(scheme: .dark).canvas).environment(\.colorScheme, .dark)
+        try renderNative(view, scheme: .dark, at: directory.appendingPathComponent("profile-damaged-dark.png"))
+        let preview = try damaged.previewRecovery()
+        guard preview.current == .damaged, let saved = try damaged.restore(preview),
+              try Data(contentsOf: saved) == original, damaged.profiles.first?.id == item.id,
+              damaged.canModify else { throw CocoaError(.coderInvalidValue) }
     }
 
     @MainActor private func validateBatteryDashboard(in directory: URL) async throws {

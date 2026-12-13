@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import RazerLiteCore
 
-/// Synthetic eligibility and protocol fixtures. No Huntsman response or descriptor was captured.
+/// Synthetic HID layout and frames. The observed raw value is a regression input, not a packet capture.
 struct HuntsmanBrightnessFixtures {
     func device() -> DeviceInfo {
         func interface(_ number: Int, _ page: Int, _ usage: Int, input: Int = 8, output: Int = 0) -> HIDInterface {
@@ -56,8 +56,10 @@ struct HuntsmanBrightnessTests {
         let assessment = AdapterCatalog.assess(device)
         #expect(assessment.interfaceMatched)
         #expect(assessment.capabilities.filter(\.routeAvailable).map(\.id) == ["discovery", "brightness"])
-        #expect(assessment.capability("brightness")?.evidence.level == .simulationTested)
+        #expect(assessment.capability("brightness")?.evidence.level == .hardwareValidated)
         #expect(assessment.capability("brightness")?.session.state == .notRead)
+        #expect(assessment.capability("brightness")?.session.value == nil)
+        #expect(assessment.capability("brightness")?.session.previous == nil)
 
         // Calling the old model-specific entry point directly cannot initiate a query either.
         let legacy = ReclusaBrightnessReadService(factory: { _ in
@@ -66,6 +68,45 @@ struct HuntsmanBrightnessTests {
         })
         let result = await legacy.read(device)
         #expect(!result.hasValue)
+    }
+
+    @Test func observedBrightnessDecodesWithoutGrantingWriteAccess() async throws {
+        let device = fixtures.device()
+        let audit = ReclusaReadAudit()
+        let response = frames.response(0x84, payload: [1, 5, 114], transaction: 1)
+        let reading = await service(audit, replies: [region, response]).read(device)
+        #expect(reading.hasValue && reading.profileID == 1 && reading.regionID == 5)
+        #expect(reading.rawBrightness == 114 && reading.percent == 45)
+        #expect(audit.snapshot().frames.map { $0[7] } == [0x80, 0x84])
+
+        let unrelatedWrite = KeyboardBrightnessWriteResult(deviceID: device.id, interfaceID: 13, completedAt: .now,
+            outcome: .verified, attemptedWrite: true, readback: reading, message: "fixture")
+        let assessment = AdapterCatalog.assess(device, keyboardBrightness: reading, brightnessWrite: unrelatedWrite, simulation: true)
+        let session = try #require(assessment.capability("brightness")?.session)
+        #expect(session.state == .succeeded && session.value == "45%")
+        #expect(session.source?.contains("模拟") == true)
+        let write = try #require(assessment.capability("brightnessWrite"))
+        #expect(write.implementation == .notImplemented && write.evidence.level == .sourceReviewed)
+        #expect(!write.routeAvailable && write.session.state == .unavailable)
+        #expect(assessment.capabilities.filter(\.routeAvailable).map(\.id) == ["discovery", "brightness"])
+    }
+
+    @Test func historicalReadingNeverFillsFailedQueryOrDifferentRevision() async throws {
+        let device = fixtures.device()
+        let error = frames.response(0x80, payload: [], status: 5, transaction: 0)
+        let failure = await service(ReclusaReadAudit(), replies: [error]).read(device)
+        let failed = AdapterCatalog.assess(device, keyboardBrightness: failure, simulation: true)
+        let session = try #require(failed.capability("brightness")?.session)
+        #expect(session.state == .failed && session.value == nil && session.previous == nil)
+
+        let response = frames.response(0x84, payload: [1, 5, 114], transaction: 1)
+        let previous = await service(ReclusaReadAudit(), replies: [region, response]).read(device)
+        let other = try fixtures.modified(["versionNumber": 0x0102])
+        let unmatched = AdapterCatalog.assess(other, keyboardBrightness: previous, simulation: true)
+        let read = try #require(unmatched.capability("brightness"))
+        #expect(read.evidence.level == .hardwareValidated && !read.routeAvailable)
+        #expect(read.session.state == .unavailable && read.session.value == nil)
+        #expect(unmatched.capabilities.filter(\.routeAvailable).map(\.id) == ["discovery"])
     }
 
     @Test func exactCompositeIdentityRevisionAndDescriptorAreRequiredBeforeOpening() async throws {
@@ -204,6 +245,11 @@ struct HuntsmanBrightnessTests {
         #expect(manager.keyboardBrightnessReadouts[keyboard.id]?.percent == 60)
         #expect(manager.cardSummary(for: keyboard).primary?.state == .succeeded)
         #expect(manager.cardSummary(for: keyboard).controls == nil)
+        #expect(manager.profileDestination(for: keyboard) == nil)
+        await manager.preparePollingChange(for: keyboard.id, hertz: 500)
+        await manager.prepareBrightnessChange(for: keyboard.id, percent: 40)
+        #expect(manager.pendingPollingChanges.isEmpty && manager.pendingBrightnessChanges.isEmpty)
+        #expect(!manager.canAdjustLiveBrightness(for: keyboard.id))
         session.disconnect()
         session.reconnect()
         #expect(manager.keyboardBrightnessReadouts.isEmpty)

@@ -22,6 +22,10 @@ public enum ProfileLibraryError: Error, LocalizedError, Equatable, Sendable {
     case unknownField
     case stalePreview
     case storageChanged
+    case noBackup
+    case invalidBackup
+    case incompatibleLibrary
+    case staleRecovery
     case unsupportedSchema(Int)
     case duplicateIdentifier
     case tooManyProfiles
@@ -43,7 +47,11 @@ public enum ProfileLibraryError: Error, LocalizedError, Equatable, Sendable {
         case .emptyProfile: "请至少选择一项要保存的设置。"
         case .unknownField: "档案含有此版本无法识别的字段，已停止载入。"
         case .stalePreview: "本地档案已有变化，请重新检查导入文件。"
-        case .storageChanged: "磁盘上的档案已变化，未覆盖。请重新打开应用载入最新档案。"
+        case .storageChanged: "磁盘上的档案已变化。请在本地档案中重新载入。"
+        case .noBackup: "还没有备份。首次保存后会自动保留一个版本。"
+        case .invalidBackup: "备份无法读取或未通过校验。请先在访达中检查或移走备份，原文件已保留。"
+        case .incompatibleLibrary: "当前文件的版本或内容不兼容，无法用备份覆盖。"
+        case .staleRecovery: "档案或备份已变化，请重新预览。"
         case let .unsupportedSchema(version): "不支持的档案格式版本 \(version)。"
         case .duplicateIdentifier: "档案中包含重复标识。"
         case .tooManyProfiles: "档案数量超过此版本的安全上限。"
@@ -53,7 +61,7 @@ public enum ProfileLibraryError: Error, LocalizedError, Equatable, Sendable {
         case .profileChanged: "此预设已被修改，请关闭当前操作并重新打开。"
         case .fileTooLarge: "档案文件超过 1 MiB，未载入。"
         case .invalidImportFile: "请选择本机可读取的普通 JSON 文件。"
-        case let .storage(message): "本地档案存储失败：\(message)"
+        case let .storage(message): message
         }
     }
 }
@@ -82,18 +90,23 @@ public final class ProfileService: ObservableObject {
     @Published public private(set) var selectedProfileIDs: [String: UUID] = [:]
     @Published public private(set) var lastError: String?
     public let storageURL: URL
+    public var backupURL: URL { files.backup }
+    private var files: ProfileFiles { ProfileFiles(primary: storageURL, manager: fileManager) }
+    private(set) var loadID = UUID()
+    @Published public private(set) var missingPrimary = false
+    private var needsReload = false
 
     private var library = ProfileLibrary()
     private var revision = UUID()
     private var storedBytes: Data?
     private let fileManager: FileManager
     private var storageIsUsable = true
-    public var canModify: Bool { storageIsUsable }
+    public var canModify: Bool { storageIsUsable && !needsReload }
 
     public init(storageURL: URL? = nil, fileManager: FileManager = .default) {
         self.fileManager = fileManager
         self.storageURL = storageURL ?? Self.defaultStorageURL(fileManager: fileManager)
-        load()
+        try? reload()
     }
 
     public func profiles(for device: DeviceInfo) -> [DeviceProfile] {
@@ -176,7 +189,7 @@ public final class ProfileService: ObservableObject {
         if selectedProfileIDs[profile.target.storageKey] == profile.id { return try checkStorage() }
         var candidate = library
         candidate.selectedProfileIDs[profile.target.storageKey] = profile.id
-        try commit(candidate)
+        try commit(candidate, contentChanged: false)
     }
 
     public func delete(_ profile: DeviceProfile) throws {
@@ -211,18 +224,7 @@ public final class ProfileService: ObservableObject {
 
     /// Read at most the configured limit + 1 byte, before decoding a user-selected file.
     public static func readImportFile(_ url: URL) throws -> Data {
-        guard url.isFileURL, try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
-            throw ProfileLibraryError.invalidImportFile
-        }
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
-        let limit = DeviceProfileExport.maximumDataBytes
-        var data = Data()
-        while data.count <= limit {
-            guard let chunk = try handle.read(upToCount: min(65_536, limit + 1 - data.count)), !chunk.isEmpty else { break }
-            data.append(chunk)
-        }
-        guard data.count <= limit else { throw ProfileLibraryError.fileTooLarge }
+        guard let data = try ProfileFiles.read(url) else { throw ProfileLibraryError.invalidImportFile }
         return data
     }
 
@@ -257,53 +259,83 @@ public final class ProfileService: ObservableObject {
 
     public func clearError() { lastError = nil }
 
-    private func load() {
-        guard fileManager.fileExists(atPath: storageURL.path) else { return }
+    /// Reloading never writes either file. Even a byte-identical reload
+    /// invalidates pending imports, recovery previews and hardware previews.
+    public func reload() throws {
+        loadID = UUID()
+        revision = UUID()
         do {
-            let decoder = JSONDecoder()
-            decoder.dateDecodingStrategy = .iso8601
-            let bytes = try Self.readImportFile(storageURL)
-            library = try decoder.decode(ProfileLibrary.self, from: bytes)
-            storedBytes = bytes
-            publish()
+            let bytes = try ProfileFiles.read(storageURL)
+            let candidate = try bytes.map(ProfileFiles.decode) ?? ProfileLibrary()
+            adopt(candidate, bytes: bytes)
         } catch {
             storageIsUsable = false
-            lastError = "本地档案未加载：\(error.localizedDescription)"
+            needsReload = true
+            let message: String
+            if let failure = error as? ProfileLibraryError {
+                message = failure.localizedDescription
+            } else {
+                message = "档案格式不完整，原文件已保留。请检查备份或修复后重新载入。"
+            }
+            lastError = message
+            throw ProfileLibraryError.storage(message)
         }
+    }
+
+    public func previewRecovery() throws -> ProfileRecoveryPreview {
+        try files.preview(revision: revision)
+    }
+
+    /// Returns the preserved original's location only when it was damaged.
+    @discardableResult
+    public func restore(_ preview: ProfileRecoveryPreview) throws -> URL? {
+        guard preview.revision == revision else { throw ProfileLibraryError.staleRecovery }
+        let savedOriginal = try files.restore(preview)
+        loadID = UUID()
+        adopt(preview.library, bytes: preview.backup)
+        return savedOriginal
+    }
+
+    private func adopt(_ candidate: ProfileLibrary, bytes: Data?) {
+        storedBytes = bytes
+        library = candidate
+        revision = UUID()
+        storageIsUsable = true
+        needsReload = false
+        missingPrimary = bytes == nil && fileManager.fileExists(atPath: backupURL.path)
+        profiles = library.profiles
+        selectedProfileIDs = library.selectedProfileIDs
+        lastError = nil
     }
 
     func checkStorage() throws {
         guard storageIsUsable else {
-            throw ProfileLibraryError.storage("现有档案文件未通过校验，已保留原文件。请先修复或移走它。")
+            throw ProfileLibraryError.storage("现有档案未通过校验，已保留原文件。请重新载入或检查备份。")
         }
-        // Protect a newer library or malformed file written by another running instance.
-        let current: Data? = fileManager.fileExists(atPath: storageURL.path) ? try Self.readImportFile(storageURL) : nil
-        guard current == storedBytes else { throw ProfileLibraryError.storageChanged }
+        do {
+            guard !needsReload, try ProfileFiles.read(storageURL) == storedBytes else {
+                throw ProfileLibraryError.storageChanged
+            }
+        } catch {
+            needsReload = true
+            lastError = error.localizedDescription
+            throw error
+        }
     }
 
-    private func commit(_ candidate: ProfileLibrary) throws {
+    private func commit(_ candidate: ProfileLibrary, contentChanged: Bool = true) throws {
         do {
             try ProfileLibrary.validate(profiles: candidate.profiles)
             let data = try ProfileLibrary.encodeDocument(candidate)
             try checkStorage()
-            let directory = storageURL.deletingLastPathComponent()
-            try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
-            try data.write(to: storageURL, options: .atomic)
-            storedBytes = data
-            revision = UUID()
-            library = candidate
-            publish()
+            try files.save(data, replacing: storedBytes, contentChanged: contentChanged)
+            adopt(candidate, bytes: data)
         } catch {
             let wrapped = error as? ProfileLibraryError ?? .storage(error.localizedDescription)
+            if wrapped == .storageChanged { needsReload = true }
             lastError = wrapped.localizedDescription
             throw wrapped
         }
-    }
-
-    private func publish() {
-        profiles = library.profiles
-        selectedProfileIDs = library.selectedProfileIDs
-        lastError = nil
     }
 
     private static func defaultStorageURL(fileManager: FileManager) -> URL {

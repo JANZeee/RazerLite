@@ -124,7 +124,7 @@ extension ProfileService {
               profile.target.matches(device) else { throw ProfileLibraryError.profileDoesNotMatchDevice }
         guard profiles.contains(profile) else { throw ProfileLibraryError.profileChanged }
         try select(profile, for: device)
-        return DeviceProfilePreview(profile: profile, destination: destination)
+        return DeviceProfilePreview(profile: profile, destination: destination, loadID: loadID)
     }
 
     @discardableResult
@@ -143,9 +143,11 @@ public struct DeviceProfilePreview: Identifiable, Equatable, Sendable {
     public let id = UUID()
     public let profile: DeviceProfile
     public let destination: ProfileDestination
+    let loadID: UUID
 
     @MainActor public func isCurrent(in manager: DeviceManager, profiles: ProfileService) -> Bool {
-        manager.profileDestination(for: destination.device) == destination &&
+        profiles.canModify && profiles.loadID == loadID &&
+            manager.profileDestination(for: destination.device) == destination &&
             profiles.selectedProfile(for: destination.device) == profile
     }
 }

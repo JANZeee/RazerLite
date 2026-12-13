@@ -2,9 +2,11 @@ import SwiftUI
 import RazerLiteCore
 
 private enum LibrarySheet: Identifiable {
+    case recovery(ProfileRecoveryPreview)
     case editor(DeviceProfile?), target(DeviceProfile, [ProfileDestination]), importing, exporting
     var id: String {
         switch self {
+        case let .recovery(preview): preview.id.uuidString
         case .editor: "editor"
         case .target: "target"
         case .importing: "import"
@@ -65,17 +67,33 @@ struct LocalProfileLibraryView: View {
                     Text("本地档案").font(.system(size: 26, weight: .semibold))
                     if profiles.canModify { SmallBadge(title: "\(profiles.profiles.count) 个预设") }
                     Spacer()
-                    Button("导入…") { state.sheet = .importing }.disabled(!profiles.canModify)
-                    Button("导出全部…") { state.sheet = .exporting }.disabled(profiles.profiles.isEmpty)
+                    Menu {
+                        Button("导入…") { state.sheet = .importing }.disabled(!profiles.canModify)
+                        Button("导出全部…") { state.sheet = .exporting }.disabled(profiles.profiles.isEmpty)
+                        Divider()
+                        Button("重新载入", action: reload)
+                        Button("恢复备份…", action: previewBackup)
+                        Button("在访达中显示档案文件夹") {
+                            NSWorkspace.shared.open(profiles.storageURL.deletingLastPathComponent())
+                        }
+                    } label: {
+                        Label("管理", systemImage: "ellipsis.circle")
+                    }.fixedSize().accessibilityLabel("导入、导出与备份管理")
                     Button { state.sheet = .editor(nil) } label: { Label("新建预设", systemImage: "plus") }
                         .buttonStyle(.borderedProminent).disabled(!profiles.canModify)
                 }
                 if !profiles.profiles.isEmpty { filters }
-                if !profiles.canModify {
-                    Label(profiles.lastError ?? "本地档案无法修改，原文件已保留。", systemImage: "exclamationmark.triangle")
-                        .font(.system(size: 12)).foregroundStyle(.orange).textSelection(.enabled)
+                if !profiles.canModify || profiles.missingPrimary {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Label(profiles.lastError ?? "未找到原档案，可从本地备份恢复。", systemImage: "exclamationmark.triangle")
+                            .font(.system(size: 12)).foregroundStyle(.orange).textSelection(.enabled)
+                        HStack {
+                            Button("查看备份…", action: previewBackup)
+                            Button("重新载入", action: reload)
+                        }.controlSize(.small)
+                    }
                 }
-                if let feedback = state.feedback {
+                if let feedback = state.feedback, profiles.canModify || feedback != profiles.lastError {
                     HStack(alignment: .top) {
                         Text(feedback).font(.system(size: 12)).textSelection(.enabled)
                         Spacer()
@@ -83,9 +101,9 @@ struct LocalProfileLibraryView: View {
                             .buttonStyle(.plain).accessibilityLabel("关闭档案提示")
                     }.foregroundStyle(.secondary)
                 }
-                if results.isEmpty {
+                if results.isEmpty && profiles.canModify && !profiles.missingPrimary {
                     emptyState
-                } else {
+                } else if !results.isEmpty {
                     LazyVStack(spacing: 10) {
                         ForEach(results) { profile in
                             row(profile, destinations: connections[profile.target] ?? [])
@@ -97,6 +115,14 @@ struct LocalProfileLibraryView: View {
         }.background(theme.canvas)
         .sheet(item: $state.sheet) { sheet in
             switch sheet {
+            case let .recovery(preview):
+                ProfileRecoverySheet(preview: preview) {
+                    let copy = try profiles.restore(preview)
+                    state.sheet = nil
+                    state.clearFilters()
+                    state.feedback = "已恢复 \(profiles.profiles.count) 个本地预设。" +
+                        (copy.map { " 原文件已另存为 \($0.lastPathComponent)。" } ?? "")
+                }
             case let .editor(profile):
                 LocalProfileEditor(profile: profile, initialTarget: state.target ?? .viperV4ProDPI) { draft in
                     if let profile {
@@ -136,6 +162,21 @@ struct LocalProfileLibraryView: View {
         } message: { Text("仅删除本机预设，不改变设备设置。") }
     }
 
+    private func reload() {
+        state.feedback = nil
+        do {
+            try profiles.reload()
+            state.clearFilters()
+            if !profiles.missingPrimary { state.feedback = "已重新载入本地档案。" }
+        } catch { state.feedback = nil } // The service publishes a persistent recovery prompt.
+    }
+
+    private func previewBackup() {
+        state.feedback = nil
+        do { state.sheet = .recovery(try profiles.previewRecovery()) }
+        catch { state.feedback = error.localizedDescription }
+    }
+
     private var filters: some View {
         HStack(spacing: 14) {
             HStack {
@@ -160,10 +201,10 @@ struct LocalProfileLibraryView: View {
         VStack(spacing: 12) {
             Image(systemName: profiles.profiles.isEmpty ? "rectangle.stack.badge.plus" : "magnifyingglass")
                 .font(.system(size: 32, weight: .light)).foregroundStyle(theme.accent)
-            Text(!profiles.canModify ? "档案未载入" : profiles.profiles.isEmpty ? "创建第一个预设" : "没有匹配的预设")
+            Text(profiles.profiles.isEmpty ? "创建第一个预设" : "没有匹配的预设")
                 .font(.system(size: 20, weight: .semibold))
             if profiles.profiles.isEmpty {
-                Text(!profiles.canModify ? "原文件已保留，可在设置中查看存储位置。" : "无需连接设备，即可保存 DPI、亮度和回报率。")
+                Text("无需连接设备，即可保存 DPI、亮度和回报率。")
                     .font(.system(size: 12)).foregroundStyle(.secondary)
             } else {
                 Button("清除筛选") { state.clearFilters() }.controlSize(.small)

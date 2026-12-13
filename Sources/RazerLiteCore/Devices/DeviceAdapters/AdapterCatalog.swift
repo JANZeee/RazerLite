@@ -299,7 +299,7 @@ public enum AdapterCatalog {
         let connection: String
         if device.isVirtual { connection = "驱动发布的虚拟 HID；Transport 不代表物理连接，仅供诊断。" }
         else if manifest?.id == AdapterManifestCatalog.huntsman.id {
-            connection = matched ? "有线接口、版本属性与报文布局相符。仅开放手动亮度试读。"
+            connection = matched ? "有线接口、版本属性与报文布局相符。仅支持手动读取配置 1 的背光亮度。"
                 : "有线接口、版本属性或报文布局未通过核验。仅显示设备信息和实体快捷键。"
         } else if let manifest, manifest.fingerprint != nil {
             connection = matched ? "控制接口符合已审查指纹；USB 接收器存在不保证无线外设在线。"
