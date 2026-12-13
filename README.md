@@ -1,14 +1,14 @@
 # RazerLite（未完成）
 
-原生 SwiftUI 菜单栏应用，本地管理 macOS 上的雷蛇外设。当前为 **0.20.0 · Huntsman 亮度预览与单次确认**。无需账号、云服务或第三方运行时。
+原生 SwiftUI 菜单栏应用，本地管理 macOS 上的雷蛇外设。当前为 **0.20.1 · 接收器状态和单项重试**。无需账号、云服务或第三方运行时。
 
-[长期目标与下一步](docs/NEXT_DEVELOPMENT_PLAN.md) · [本版验证记录](docs/PHASE020_HUNTSMAN.md) · [Huntsman 读取实测](docs/PHASE0191_HUNTSMAN.md) · [独立 WebHID 开发工具](tools/webhid/README.md)
+[长期目标与下一步](docs/NEXT_DEVELOPMENT_PLAN.md) · [本版验证记录](docs/PHASE0201_RECEIVER.md) · [Huntsman 调光](docs/PHASE020_HUNTSMAN.md) · [Huntsman 读取实测](docs/PHASE0191_HUNTSMAN.md) · [独立 WebHID 开发工具](tools/webhid/README.md)
 
 | 范围 | 当前能力与验证边界 |
 | --- | --- |
 | 日常界面 | 在“全部设备”和菜单栏一键刷新合适的设备，或点击卡片上的电量单独重试。卡片和菜单栏可直达鼠标性能或键盘设置。单台外设直接进入详情。同型号设备的序号仅用于本次列表。 |
 | 批量刷新 | 仅包含符合已核对 USB 版本和接口布局的 Viper 与 Reclusa，以及可读取 macOS 系统电量的蓝牙设备。每次点击最多获取一次蓝牙系统快照。跳过正在操作或等待确认的设备。 |
-| 鼠标性能 | Viper 性能页可单独刷新 DPI 档位，电量超时不影响这项操作。首次进入时也会按需读取缺少的回报率配置。总览保留“电量与 DPI”联合查询。 |
+| 鼠标性能 | Viper 总览提供电量与 DPI 联合查询。电量或 DPI 失败后自动分开按钮，单独重试任一项。性能页可单独读取 DPI 或回报率。近期查询超时或设备忙时，换页不会自动补发。 |
 | 电量体验 | 独立手动电量读取不附带 DPI 查询；默认关闭自动刷新和提醒。调度含休眠暂停、退避及快照预算，目前仅离线应用开放，真实后端待真机和性能验收。提醒只处理新设备读数，不使用系统缓存；系统通知授权与投递待实测。 |
 | 读取可靠性 | 断连、睡眠和取消使旧结果失效；底层返回前保留设备占用。独立电量查询清除旧电量来源，接口变化或响应身份不匹配明确失败，保留 DPI、充电状态及带时间的历史值。 |
 | 适配与诊断 | 每项分别展示代码实现、历史验证和本次结果；接口匹配条件与适配清单共用。目录区分 273 条上游参考、内置适配清单和[本机识别记录](docs/OBSERVED_MODELS.md)。工具栏和空设备页可打开“检查连接”，页面本身不查询设备。 |
@@ -28,7 +28,9 @@
 | 安装与登录启动 | 固定安装脚本校验签名/版本类型，更新失败尝试恢复旧包，并发和运行中覆盖被拒绝。首次安装及启动已本机验证。macOS 13+ `SMAppService` 只在用户操作时注册；登录重启及 Developer ID 分发仍待验收。 |
 | 尚未实现 | RGB 颜色与动态灯效、固件查询、按键映射、宏、板载档案和自动应用。 |
 
-发现服务、属性刷新和热插拔只读系统属性；菜单展开不查询设备。打开 Reclusa 的总览或设置页，或 Viper 的性能页，会按需读取缺少的状态，并等待旧操作结束；没有后台电量轮询。查询只共享打开白名单中的控制接口。Huntsman 需要手动读取，拖动仅预览。检查变更时重读，60 秒内明确确认后复核接口与原亮度，最多写一次并尝试读回。设置可能保存到设备。Reclusa 亮度拖动即应用，每次有限频、单次许可和读回；DPI 与回报率仍需明确确认。不独占外设、不捕获输入。
+发现服务、属性刷新和热插拔只读系统属性；菜单展开不查询设备。打开匹配版本和布局的 Reclusa 总览或设置页、Viper 性能页时，按需填补缺失的读数。前一项失败时停止，取消和超时不会在切页后自动重试。没有后台电量轮询。查询只共享打开白名单中的控制接口。Huntsman 需要手动读取，拖动仅预览。检查变更时重读，60 秒内明确确认后复核接口与原亮度，最多写一次并尝试读回。设置可能保存到设备。Reclusa 亮度拖动即应用，每次有限频、单次许可和读回；DPI 与回报率仍需明确确认。不独占外设、不捕获输入。
+
+0.20.1 通过 432 项 Swift 测试、8 项网页诊断测试、13 项隔离安装测试、34 项命令行拒绝检查、2 项被动发现检查和原生界面离线渲染。[本机单独读 DPI](docs/PHASE0201_RECEIVER.md) 时，Viper 接收器返回查询超时 0x04，未取得档位。未修改设备设置。
 
 0.20.0 通过 407 项 Swift 测试、8 项网页诊断工具测试、13 项隔离安装测试、命令行检查和原生离线界面渲染。真机只做被动发现，未调整亮度。详见[实验调光范围、验证和资源记录](docs/PHASE020_HUNTSMAN.md)。
 
@@ -102,7 +104,10 @@ open build/RazerLite.app
 # 可选，手动执行一次适配设备的批量电量查询。部分失败时仍输出诊断 JSON，退出码为 1。
 # ./build/razerlite-probe --read-batteries > build/batteries.json
 
-# 显式读取一个匹配的 Viper V4 Pro USB 接收器：电量 + DPI，绝不设置参数。
+# 可选，单独读取 Viper 的 DPI 档位，不访问电量或回报率。一次选择一个查询。
+# ./build/razerlite-probe --read-dpi > build/dpi-only.json
+
+# 显式读取一个匹配的 Viper V4 Pro USB 接收器，电量成功后才读 DPI。
 ./build/razerlite-probe --read-mouse > build/mouse-status.json
 
 # 按需读取一台蓝牙 Razer 的系统电量，不发送 HID Feature Report。
@@ -133,7 +138,7 @@ log show --last 10m --info --predicate 'subsystem == "local.RazerLite"'
 
 窗口工具栏“导出诊断”现使用应用内导出页：显示完整文件夹路径与文件名，默认 Downloads，可手动输入已有绝对目录或选择文件夹，点击“保存 JSON”后显示实际结果。采用排他创建，同名文件会明确拒绝，不会覆盖。Release 窗口已实际在 `/private/tmp` 保存并解析成功，也已验证重复保存不改变原文件。此前系统 NSSavePanel 的根因没有确认，当前流程已替代该失效入口；目录选择器和其他目标位置的系统权限仍需按环境验证。
 
-导出会包含设备名和制造商，分享前请检查个人信息。当前 JSON schema 11 保留系统、设备接口及各项读数，adapterManifests、adapterAssessments 与 connectionCheck 分别记录内置适配依据、逐设备实现/证据/会话状态和排查建议。能力会话新增可选 value / previous，并区分等待旧操作结束、读取取消；新增独立 batteryReadouts、keyboardBrightnessReadouts 和 brightnessWriteResults，旧导出缺少这些可选字段仍可解码。模拟模式有顶层 dataOrigin 标识；每个 assessment 也独立标识模拟来源，模拟成功不提升真机证据等级。失败分类区分超时、权限、无系统属性、设备拒绝、协议不匹配等。系统电量不导出蓝牙地址；configuredHertz 表明回报率是配置值。读取失败返回非零 CLI 退出码；设备在读取期间未变化时，仍输出错误和有效的部分值。默认不收集序列号或输入内容。USB 的 VersionNumber / bcdDevice 不当作真实固件版本。
+导出会包含设备名和制造商，分享前请检查个人信息。当前 JSON schema 11 保留系统、设备接口及各项读数，adapterManifests、adapterAssessments 与 connectionCheck 分别记录内置适配依据、逐设备实现/证据/会话状态和排查建议。设备查询错误和对应能力会话可选的 deviceStatus 表示已校验的设备返回码，系统超时没有此字段。能力会话新增可选 value / previous，并区分等待旧操作结束、读取取消；新增独立 batteryReadouts、keyboardBrightnessReadouts 和 brightnessWriteResults，旧导出缺少这些可选字段仍可解码。模拟模式有顶层 dataOrigin 标识；每个 assessment 也独立标识模拟来源，模拟成功不提升真机证据等级。失败分类区分超时、权限、无系统属性、设备拒绝、协议不匹配等。系统电量不导出蓝牙地址；configuredHertz 表明回报率是配置值。读取失败返回非零 CLI 退出码；设备在读取期间未变化时，仍输出错误和有效的部分值。默认不收集序列号或输入内容。USB 的 VersionNumber / bcdDevice 不当作真实固件版本。
 
 如列表为空，先确认 USB 接收器或蓝牙连接，再手动刷新，并用 `--all`、`hidutil list` 和 `ioreg` 交叉核对。当前版本不以“授予全部隐私权限”作为排障方法。接收器存在不保证无线外设在线。Razer/Synapse 驱动被观察到时，界面会提示，程序不会停止或卸载它们。
 

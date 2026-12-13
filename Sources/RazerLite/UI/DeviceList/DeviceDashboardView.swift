@@ -55,7 +55,7 @@ private struct DeviceCard: View {
         guard let battery = summary.battery else { return "仅设备信息" }
         switch battery.state {
         case .reading: return "电量读取中…"
-        case .failed: return (battery.failureKind?.title ?? "未取得") + " · 重试"
+        case .failed: return (device.batteryTitle(session: battery, percent: nil) ?? "电量未取得") + " · 重试"
         case .cancelled: return "重试电量"
         case .succeeded: return "刷新电量"
         default: return "读取电量"
@@ -66,14 +66,16 @@ private struct DeviceCard: View {
         SurfaceCard {
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
-                    SmallBadge(title: device.transport.hasPrefix("Bluetooth") ? "蓝牙" : device.transport)
-                        .lineLimit(1).help(device.transport)
+                    SmallBadge(title: device.connectionLabel)
+                        .lineLimit(1).help(device.isKnownUSBReceiver ? "已发现 USB 接收器，外设是否在线尚不能确定。" : device.transport)
                     Spacer()
                     if let battery = summary.battery {
                         Button(action: readBattery) {
                             HStack(spacing: 6) {
                                 if let percent = summary.batteryPercent, let time = battery.at {
-                                    Text((SystemBatteryService.canRead(device) ? "系统缓存 · " : "") + time.formatted(date: .omitted, time: .shortened))
+                                    let today = Calendar.current.isDateInToday(time)
+                                    Text((SystemBatteryService.canRead(device) ? "缓存 · " : "") + time.formatted(
+                                        date: today ? .omitted : .numeric, time: today ? .shortened : .omitted))
                                         .foregroundStyle(Color.secondary)
                                     HStack(spacing: 4) {
                                         Image(systemName: batterySymbol(percent))

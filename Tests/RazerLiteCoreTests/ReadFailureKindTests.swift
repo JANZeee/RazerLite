@@ -17,6 +17,7 @@ struct ReadFailureKindTests {
         """.utf8))
         #expect(issue.field == "battery")
         #expect(issue.message == "旧诊断消息")
+        #expect(issue.deviceStatus == nil)
         #expect(issue.kind == nil)
 
         let decoder = JSONDecoder()
@@ -28,6 +29,16 @@ struct ReadFailureKindTests {
         #expect(reading.source == nil)
         #expect(reading.issue == "旧诊断消息")
         #expect(reading.failureKind == nil)
+    }
+
+    @Test func aTransportTimeoutHasNoDeviceStatusEvenWhenTheOperationMentionsAStatusCode() throws {
+        for field in ["battery", "dpi", "pollingRate", "charging", "brightness"] {
+            let transport = MouseReadIssue.deviceReadFailure(DeviceQueryError.io(operation: "fixture 0x04", code: kIOReturnTimeout), field: field)
+            let device = MouseReadIssue.deviceReadFailure(DeviceQueryError.rejected(4), field: field)
+            #expect(transport.kind == .timeout && transport.deviceStatus == nil && !transport.message.contains("0x04"))
+            #expect(device.kind == .timeout && device.deviceStatus == 4 && device.message.contains("0x04"))
+            #expect(try JSONDecoder().decode(MouseReadIssue.self, from: JSONEncoder().encode(device)) == device)
+        }
     }
 
     @Test func existingInitializersKeepNilFailureKinds() {

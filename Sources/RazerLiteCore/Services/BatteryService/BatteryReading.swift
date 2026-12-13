@@ -50,19 +50,17 @@ public final class ViperBatteryReadService: BatteryReadingService, Sendable {
     public init() { transportFactory = { try NativeHIDFeatureTransport(interface: $0) } }
     init(transportFactory: @escaping @Sendable (HIDInterface) throws -> any HIDFeatureTransport) { self.transportFactory = transportFactory }
     public func read(_ device: DeviceInfo) async -> BatteryReading {
-        await withCheckedContinuation { continuation in
-            HIDOperationExecutor.queue.async {
-                var percent: Int?
-                var issue: MouseReadIssue?
-                do {
-                    guard let interface = ViperV4Adapter.controlInterface(in: device) else { throw MouseQueryError.unavailableInterface }
-                    let transport = try self.transportFactory(interface)
-                    defer { transport.close() }
-                    percent = try ViperV4ReadProtocol.batteryPercent(ViperV4ControlClient(transport: transport).query(.battery))
-                } catch { issue = .deviceReadFailure(error, field: "battery") }
-                continuation.resume(returning: .init(deviceID: device.id, interfaceIDs: device.interfaces.map(\.id).sorted(),
-                    backend: .viperV4USB, percent: percent, acquiredAt: .now, source: .device, issue: issue))
-            }
+        await HIDReadScope.perform { scope in
+            var percent: Int?
+            var issue: MouseReadIssue?
+            do {
+                guard let interface = ViperV4Adapter.controlInterface(in: device) else { throw MouseQueryError.unavailableInterface }
+                let transport = try scope.open(interface, using: self.transportFactory)
+                defer { transport.close() }
+                percent = try ViperV4ReadProtocol.batteryPercent(ViperV4ControlClient(transport: transport).query(.battery))
+            } catch { issue = .deviceReadFailure(error, field: "battery") }
+            return BatteryReading(deviceID: device.id, interfaceIDs: device.interfaces.map(\.id).sorted(),
+                backend: .viperV4USB, percent: percent, acquiredAt: .now, source: .device, issue: issue)
         }
     }
 }

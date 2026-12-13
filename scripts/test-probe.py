@@ -19,7 +19,9 @@ def is_razer(item):
 
 help_result = run("--help")
 assert help_result.returncode == 0 and all(option in help_result.stdout for option in (
-    "--read-battery", "--read-batteries", "--read-keyboard-brightness", "--read-huntsman-brightness")), "Rebuild the probe first"
+    "--read-battery", "--read-batteries", "--read-dpi", "--read-keyboard-brightness",
+    "--read-huntsman-brightness")), "Rebuild the probe first"
+missing_dpi = ["--read-dpi", "--device-id", "razerlite-test-nonexistent-device"]
 cases = [
     (["--read-batteries", "--watch", "1"], "读取选项与 --watch 不能组合", False),
     (["--read-batteries", "--all"], "不能与 --device-id 或 --all", False),
@@ -38,7 +40,18 @@ cases = [
     (["--read-battery", "--watch", "1"], "读取选项与 --watch 不能组合", False),
     (["--device-id", "missing"], "--device-id 仅用于读取选项", False),
     (["--read-battery", "--device-id", "razerlite-test-nonexistent-device"], "未找到唯一", True),
+    (missing_dpi, "1532:00E6", True),
+    (missing_dpi + ["--watch", "1"], "读取选项与 --watch 不能组合", False),
+    (missing_dpi + ["--read-dpi"], "--read-dpi 不能重复", False),
+    (missing_dpi + ["--device-id", "another-missing-device"], "--device-id 不能重复", False),
+    (missing_dpi + ["--help"], "--help 需要单独使用", False),
+    (["--read-dpi", "--device-id", "  "], "--device-id 需要枚举结果", False),
+    (["--read-dpi", "--device-id", "--read-battery"], "--device-id 需要枚举结果", False),
 ]
+cases.extend((missing_dpi + [option], "一次选择一个读取后端", False) for option in (
+    "--read-mouse", "--read-battery", "--read-batteries", "--read-system-battery", "--read-polling-rate",
+    "--read-charging", "--read-keyboard-battery", "--read-keyboard-charging", "--read-keyboard-brightness",
+    "--read-huntsman-brightness"))
 for arguments, expected_error, discovery_allowed in cases:
     result = run(*arguments)
     assert result.returncode == 1 and not result.stdout and expected_error in result.stderr, (arguments, result)

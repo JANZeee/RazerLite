@@ -33,6 +33,7 @@ struct DeviceOperationTicket: Sendable {
     let generation: UUID
     let connection: UUID
     let operation: DeviceOperation
+    let readScope = HIDReadScope()
 }
 
 /// Owns logical session validity separately from an operation's physical lifetime.
@@ -100,11 +101,15 @@ final class DeviceOperationCoordinator {
             } else { next[device.id] = Session(route: route, device: device) }
         }
         let changed = Set(sessions.keys).union(next.keys).filter { sessions[$0]?.generation != next[$0]?.generation }
+        for id in changed { reservations[id]?.ticket.readScope.cancel() }
         sessions = next
         return Set(changed)
     }
 
-    func invalidateSessions() { sessions.removeAll() }
+    func invalidateSessions() {
+        for reservation in reservations.values { reservation.ticket.readScope.cancel() }
+        sessions.removeAll()
+    }
 
     func begin(_ operation: DeviceOperation, for deviceID: String) -> DeviceOperationTicket? {
         guard reservations[deviceID] == nil, let session = sessions[deviceID] else { return nil }
@@ -125,6 +130,7 @@ final class DeviceOperationCoordinator {
 
     func cancel(_ ticket: DeviceOperationTicket) {
         guard reservations[ticket.deviceID]?.ticket.id == ticket.id else { return }
+        ticket.readScope.cancel()
         reservations[ticket.deviceID]?.cancelled = true
     }
 
@@ -142,6 +148,7 @@ final class DeviceOperationCoordinator {
            sessions[ticket.deviceID]?.connection == ticket.connection {
             sessions[ticket.deviceID]?.profileFields.insert(field)
         }
+        ticket.readScope.cancel()
         reservations.removeValue(forKey: ticket.deviceID)
     }
 

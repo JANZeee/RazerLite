@@ -52,39 +52,36 @@ public final class KeyboardBrightnessReadService: KeyboardBrightnessReadingServi
     }
 
     fileprivate func read(_ device: DeviceInfo, route: KeyboardBrightnessReadRoute?) async -> KeyboardBrightnessReading {
-        await withCheckedContinuation { continuation in
-            HIDOperationExecutor.queue.async {
-                let interface = route?.interface
-                var regionID: UInt8?
-                var raw: UInt8?
-                var issue: MouseReadIssue?
-                do {
-                    guard let interface, let route else { throw DeviceQueryError.unavailableInterface }
-                    func checkSession() throws {
-                        if case .huntsman = route, !self.matchesUSBGroup(device) {
-                            throw DeviceQueryError.deviceChanged
-                        }
+        await HIDReadScope.perform { scope in
+            let interface = route?.interface
+            var regionID: UInt8?
+            var raw: UInt8?
+            var issue: MouseReadIssue?
+            do {
+                guard let interface, let route else { throw DeviceQueryError.unavailableInterface }
+                func checkSession() throws {
+                    if case .huntsman = route, !self.matchesUSBGroup(device) {
+                        throw DeviceQueryError.deviceChanged
                     }
-                    try checkSession()
-                    let transport = try self.factory(interface)
-                    defer { transport.close() }
-                    let client = ChromaBrightnessReader(transport: transport, wait: self.wait)
-                    let region = try client.region(transaction: route.transactions.regions)
-                    regionID = region
-                    guard route.accepts(region: region) else {
-                        throw DeviceQueryError.malformed("灯区与该型号的已知背光区域不符，已停止读取")
-                    }
-                    try checkSession()
-                    raw = try client.brightness(regionID: region, transaction: route.transactions.brightness)
-                } catch {
-                    raw = nil
-                    issue = MouseReadIssue(field: "brightness", message: error.localizedDescription,
-                                           kind: ReadFailureClassifier.classify(error))
                 }
-                continuation.resume(returning: KeyboardBrightnessReading(deviceID: device.id, interfaceID: interface?.id,
-                    profileID: ChromaBrightnessQuery.profileID, regionID: regionID, rawBrightness: raw,
-                    percent: raw.map(ChromaBrightnessQuery.percent), issue: issue, readAt: Date()))
+                try checkSession()
+                let transport = try scope.open(interface, using: self.factory)
+                defer { transport.close() }
+                let client = ChromaBrightnessReader(transport: transport, wait: self.wait)
+                let region = try client.region(transaction: route.transactions.regions)
+                regionID = region
+                guard route.accepts(region: region) else {
+                    throw DeviceQueryError.malformed("灯区与该型号的已知背光区域不符，已停止读取")
+                }
+                try checkSession()
+                raw = try client.brightness(regionID: region, transaction: route.transactions.brightness)
+            } catch {
+                raw = nil
+                issue = .deviceReadFailure(error, field: "brightness")
             }
+            return KeyboardBrightnessReading(deviceID: device.id, interfaceID: interface?.id,
+                profileID: ChromaBrightnessQuery.profileID, regionID: regionID, rawBrightness: raw,
+                percent: raw.map(ChromaBrightnessQuery.percent), issue: issue, readAt: Date())
         }
     }
 

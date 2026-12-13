@@ -36,6 +36,8 @@ public struct CapabilitySession: Codable, Equatable, Sendable {
     public let detail: String
     public let value: String?
     public let previous: CapabilitySample?
+    /// Only present on a failed field whose matching response contained a device status.
+    public let deviceStatus: UInt8?
 
     var sample: CapabilitySample? {
         guard state == .succeeded, let value, let at, let source else { return nil }
@@ -43,9 +45,9 @@ public struct CapabilitySession: Codable, Equatable, Sendable {
     }
 
     init(_ state: CapabilitySessionState, at: Date? = nil, source: String? = nil,
-         failureKind: ReadFailureKind? = nil, detail: String, value: String? = nil, previous: CapabilitySample? = nil) {
+         failureKind: ReadFailureKind? = nil, detail: String, value: String? = nil, previous: CapabilitySample? = nil, deviceStatus: UInt8? = nil) {
         self.state = state; self.at = at; self.source = source; self.failureKind = failureKind; self.detail = detail
-        self.value = value; self.previous = previous
+        self.value = value; self.previous = previous; self.deviceStatus = deviceStatus
     }
 }
 
@@ -95,6 +97,14 @@ public struct AdapterAssessment: Codable, Equatable, Sendable {
     public let capabilities: [DeviceCapability]
 
     public func capability(_ id: String) -> DeviceCapability? { capabilities.first { $0.id == id } }
+    /// Only suppress implicit follow-up requests. Single-field actions remain independent.
+    public var hasReceiverTimeout: Bool {
+        guard adapterID == AdapterManifestCatalog.viper.id || adapterID == AdapterManifestCatalog.reclusaLighting.id else { return false }
+        return capabilities.contains {
+            $0.session.state == .failed && ($0.session.failureKind == .timeout || $0.session.failureKind == .busy)
+        }
+    }
+
     public var readingSummary: String {
         let values = capabilities.filter { $0.implementation == .implemented && $0.id != "discovery" && $0.id != "localProfiles" && $0.id != "dpiWrite" && $0.id != "pollingWrite" && $0.id != "brightnessWrite" }
         if values.contains(where: { $0.session.state == .suspended }) { return "读取已暂停" }
@@ -198,6 +208,7 @@ public enum AdapterCatalog {
                 ? ProfileDeviceTarget(device: device)?.canPreview(on: device) == true
                 : id == "discovery" || matched)
             var session: CapabilitySession
+            var deviceStatus: UInt8?
             if id == "discovery" {
                 session = .init(.succeeded, source: "macOS HID 属性", detail: "系统已发布 \(device.interfaces.count) 个 HID 接口；未执行私有查询。")
             } else if !implemented {
@@ -246,6 +257,7 @@ public enum AdapterCatalog {
                 switch id {
                 case "battery" where battery != nil:
                     let value = battery!
+                    deviceStatus = value.issue?.deviceStatus
                     session = result(valid: value.isValid, at: value.acquiredAt,
                         source: simulation ? "模拟服务 · 非硬件证据" : value.sourceTitle,
                         issue: value.issue?.message, kind: value.issue?.kind,
@@ -258,14 +270,17 @@ public enum AdapterCatalog {
                         success: "系统缓存电量；这里记录应用取得时间，设备采样时间未知。")
                 case "battery" where keyboardBattery != nil:
                     let value = keyboardBattery!
+                    deviceStatus = value.issue?.deviceStatus
                     session = result(valid: value.hasValue, at: value.readAt, source: source, issue: value.issue?.message, kind: value.issue?.kind)
                 case "charging" where keyboardCharging != nil:
                     let value = keyboardCharging!
+                    deviceStatus = value.issue?.deviceStatus
                     session = result(valid: value.hasValue, at: value.readAt, source: source, issue: value.issue?.message, kind: value.issue?.kind)
                 case "battery", "dpi", "stages":
                     if let mouse {
                         let field = id == "battery" ? "battery" : "dpi"
                         let issue = mouse.issues.first { $0.field == field || $0.field == "interface" }
+                        deviceStatus = issue?.deviceStatus
                         let valid = id == "battery" ? mouse.batteryPercent.map { (0...100).contains($0) } == true : mouse.dpi != nil
                         if id == "battery", mouse.batteryPercent == nil, issue == nil {
                             session = unread()
@@ -277,17 +292,20 @@ public enum AdapterCatalog {
                     } else { session = unread() }
                 case "brightness":
                     if let keyboardBrightness {
+                        deviceStatus = keyboardBrightness.issue?.deviceStatus
                         session = result(valid: keyboardBrightness.hasValue, at: keyboardBrightness.readAt, source: source,
                             issue: keyboardBrightness.issue?.message, kind: keyboardBrightness.issue?.kind,
                             success: "profile 1 亮度配置已取得，不是当前可见灯光测量。")
                     } else { session = unread() }
                 case "polling":
                     if let polling {
+                        deviceStatus = polling.issue?.deviceStatus
                         session = result(valid: polling.configuredHertz != nil, at: polling.readAt, source: source,
                             issue: polling.issue?.message, kind: polling.issue?.kind, success: "配置值已取得，不是实际输入频率测量。")
                     } else { session = unread() }
                 case "charging":
                     if let charging {
+                        deviceStatus = charging.issue?.deviceStatus
                         session = result(valid: charging.state != nil, at: charging.readAt, source: source, issue: charging.issue?.message, kind: charging.issue?.kind)
                     } else { session = unread() }
                 default: session = unread()
@@ -306,7 +324,8 @@ public enum AdapterCatalog {
             let previous = implemented && matched && !activity.isSuspended && session.state != .succeeded
                 ? activity.previousReadings[id] : nil
             session = .init(session.state, at: session.at, source: session.source, failureKind: session.failureKind,
-                            detail: session.detail, value: session.state == .succeeded ? value : nil, previous: previous)
+                            detail: session.detail, value: session.state == .succeeded ? value : nil, previous: previous,
+                            deviceStatus: session.state == .failed ? deviceStatus : nil)
             return .init(id: id, title: title, implementation: evidence.implementation, evidence: evidence,
                          routeAvailable: available, session: session)
         }

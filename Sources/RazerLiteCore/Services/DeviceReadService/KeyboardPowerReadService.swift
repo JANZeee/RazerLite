@@ -51,42 +51,40 @@ public final class KeyboardPowerReadService: KeyboardPowerReadingService, Sendab
     public static func canRead(_ device: DeviceInfo) -> Bool { controlInterface(in: device) != nil }
 
     public func read(_ device: DeviceInfo, field: KeyboardPowerField) async -> KeyboardPowerReading {
-        await withCheckedContinuation { continuation in
-            HIDOperationExecutor.queue.async {
-                let route = KeyboardPowerRoute.resolve(device)
-                let interface = route?.interface
-                var battery: Int?
-                var charging: DeviceChargingState?
-                var issue: MouseReadIssue?
-                do {
-                    guard let route, let interface else { throw DeviceQueryError.unavailableInterface }
-                    let transport = try self.transportFactory(interface)
-                    defer { transport.close() }
-                    switch route {
-                    case .blackWidow:
-                        let payload = try self.query(BlackWidowPowerProtocol.request(field), transport: transport) {
-                            try BlackWidowPowerProtocol.reply($0, field: field)
-                        }
-                        switch field {
-                        case .battery: battery = try BlackWidowPowerProtocol.batteryPercent(payload)
-                        case .charging: charging = try BlackWidowPowerProtocol.chargingState(payload)
-                        }
-                    case .reclusa:
-                        let transaction = self.reclusaTransactions.next()
-                        let payload = try self.query(ReclusaPowerProtocol.request(field, transaction: transaction), transport: transport) {
-                            try ReclusaPowerProtocol.reply($0, field: field, transaction: transaction)
-                        }
-                        switch field {
-                        case .battery: battery = try ReclusaPowerProtocol.batteryPercent(payload)
-                        case .charging: charging = try ReclusaPowerProtocol.chargingState(payload)
-                        }
+        await HIDReadScope.perform { scope in
+            let route = KeyboardPowerRoute.resolve(device)
+            let interface = route?.interface
+            var battery: Int?
+            var charging: DeviceChargingState?
+            var issue: MouseReadIssue?
+            do {
+                guard let route, let interface else { throw DeviceQueryError.unavailableInterface }
+                let transport = try scope.open(interface, using: self.transportFactory)
+                defer { transport.close() }
+                switch route {
+                case .blackWidow:
+                    let payload = try self.query(BlackWidowPowerProtocol.request(field), transport: transport) {
+                        try BlackWidowPowerProtocol.reply($0, field: field)
                     }
-                } catch {
-                    issue = .deviceReadFailure(error, field: field.rawValue)
+                    switch field {
+                    case .battery: battery = try BlackWidowPowerProtocol.batteryPercent(payload)
+                    case .charging: charging = try BlackWidowPowerProtocol.chargingState(payload)
+                    }
+                case .reclusa:
+                    let transaction = self.reclusaTransactions.next()
+                    let payload = try self.query(ReclusaPowerProtocol.request(field, transaction: transaction), transport: transport) {
+                        try ReclusaPowerProtocol.reply($0, field: field, transaction: transaction)
+                    }
+                    switch field {
+                    case .battery: battery = try ReclusaPowerProtocol.batteryPercent(payload)
+                    case .charging: charging = try ReclusaPowerProtocol.chargingState(payload)
+                    }
                 }
-                continuation.resume(returning: KeyboardPowerReading(deviceID: device.id, interfaceID: interface?.id,
-                    field: field, readAt: Date(), batteryPercent: battery, chargingState: charging, issue: issue))
+            } catch {
+                issue = .deviceReadFailure(error, field: field.rawValue)
             }
+            return KeyboardPowerReading(deviceID: device.id, interfaceID: interface?.id,
+                field: field, readAt: Date(), batteryPercent: battery, chargingState: charging, issue: issue)
         }
     }
 

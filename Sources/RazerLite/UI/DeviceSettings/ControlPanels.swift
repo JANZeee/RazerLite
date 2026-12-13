@@ -11,6 +11,7 @@ struct PerformancePanel: View {
     var onReadPolling: () -> Void = {}
     @Environment(\.colorScheme) private var scheme
     var body: some View {
+        let status = manager?.adapterAssessment(for: device).capability("dpi")?.session.state
         VStack(alignment: .leading, spacing: 20) {
             Text("灵敏度与回报率").font(.system(size: 24, weight: .semibold))
             if !MouseReadService.canRead(device) {
@@ -18,7 +19,7 @@ struct PerformancePanel: View {
             }
             SurfaceCard {
                 VStack(alignment: .leading, spacing: 21) {
-                    HStack { Label("灵敏度", systemImage: "scope"); Spacer(); SmallBadge(title: telemetry?.dpi != nil ? "设备读数" : "尚未读取") }
+                    HStack { Label("灵敏度", systemImage: "scope"); Spacer(); SmallBadge(title: telemetry?.dpi != nil ? "设备读数" : status?.title ?? "尚未读取") }
                         .font(.system(size: 12, weight: .medium))
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(telemetry?.dpi.map { String($0.current.x) } ?? "—").font(.system(size: 46, weight: .light, design: .rounded))
@@ -52,7 +53,7 @@ struct PerformancePanel: View {
                             }
                         }
                     } else {
-                        Text("等待设备返回 DPI 档位。").font(.system(size: 11)).foregroundStyle(.secondary)
+                        Text(status == .reading ? "正在读取 DPI 档位…" : "可在上方单独读取 DPI。").font(.system(size: 11)).foregroundStyle(.secondary)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }

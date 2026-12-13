@@ -180,6 +180,9 @@ private actor BatchGate: BatteryReadingService {
             let value = try #require(manager.batteryReadouts[device.id])
             #expect(value.percent == nil && value.issue?.kind == .timeout)
             #expect(value.issue?.message.contains("0x04") == true)
+            #expect(value.issue?.deviceStatus == 4)
+            #expect(manager.cardSummary(for: device).battery?.deviceStatus == 4)
+            #expect(manager.connectionCheck().devices[device.id]?.first { $0.id == "battery" }?.detail.contains("接收器有应答") == true)
             #expect(manager.batterySummary(for: device) == nil)
             #expect(manager.cardSummary(for: device).battery?.failureKind == .timeout)
         }

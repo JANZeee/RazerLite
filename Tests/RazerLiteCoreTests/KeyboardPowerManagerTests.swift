@@ -97,7 +97,9 @@ struct KeyboardPowerManagerTests {
         #expect(manager.readSummary(for: device.id).state == .reading)
         await reader.finish(reading(device, field: .battery, fail: true)); await battery.value
         #expect(manager.readSummary(for: device.id).state == .unconfirmed)
-        let charging = Task { await manager.refreshKeyboardPower(for: device.id, onlyMissing: true) }
+        await manager.refreshKeyboardPower(for: device.id, onlyMissing: true)
+        #expect(await reader.fields == [.battery])
+        let charging = Task { await manager.readKeyboardPower(for: device.id, field: .charging) }
         await reader.waitForCall(2)
         #expect(await reader.fields == [.battery, .charging])
         #expect(manager.adapterAssessment(for: device).capability("charging")?.session.state == .reading)

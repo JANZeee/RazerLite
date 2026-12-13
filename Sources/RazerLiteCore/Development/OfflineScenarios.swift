@@ -239,7 +239,9 @@ struct OfflineReadContext: Sendable {
     let polling: Int
     var issue: MouseReadIssue? {
         switch scenario {
-        case .timeout, .receiverOnly:
+        case .receiverOnly:
+            MouseReadIssue(field: "battery", message: "模拟：接收器返回查询超时（0x04）。", kind: .timeout, deviceStatus: 4)
+        case .timeout:
             MouseReadIssue(field: "battery", message: "模拟：未取得响应；不能据此判断外设是否在线。", kind: .timeout)
         case .permissionDenied:
             MouseReadIssue(field: "battery", message: "模拟：系统拒绝访问查询接口。", kind: .permissionDenied)
@@ -295,7 +297,13 @@ actor OfflineServices {
         return context
     }
     func readBrightness(_ device: DeviceInfo) async -> KeyboardBrightnessReading {
-        _ = await read(device, operation: "brightness")
+        let context = await read(device, operation: "brightness")
+        if context.scenario == .receiverOnly, let issue = context.issue {
+            return .init(deviceID: device.id, interfaceID: KeyboardBrightnessReadRoute.resolve(device)?.interface.id,
+                         profileID: 1, regionID: nil, rawBrightness: nil, percent: nil,
+                         issue: .init(field: "brightness", message: issue.message, kind: issue.kind, deviceStatus: issue.deviceStatus),
+                         readAt: .now)
+        }
         let raw = brightnessByDevice[device.id] ?? 153
         return .init(deviceID: device.id, interfaceID: KeyboardBrightnessReadRoute.resolve(device)?.interface.id,
             profileID: 1, regionID: 5, rawBrightness: raw, percent: ReclusaBrightnessProtocol.percent(raw), issue: nil, readAt: .now)
@@ -464,7 +472,7 @@ private struct OfflineMouseReader: MouseDPIReading {
         let value = await services.read(device, operation: "dpi-only")
         let issue = value.issue.map {
             MouseReadIssue(field: "dpi", message: value.scenario == .partial ? "模拟：DPI 响应校验失败。" : $0.message,
-                           kind: $0.kind)
+                           kind: $0.kind, deviceStatus: $0.deviceStatus)
         }
         return MouseTelemetry(deviceID: device.id, interfaceID: MouseReadService.interfaceID(for: device), readAt: .now,
                               batteryPercent: nil, dpi: issue == nil ? value.dpi : nil, issues: issue.map { [$0] } ?? [])

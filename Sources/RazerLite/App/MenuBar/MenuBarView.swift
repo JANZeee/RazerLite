@@ -12,7 +12,7 @@ struct MenuBarView: View {
         Divider()
         ForEach(manager.physicalDevices) { device in
             Menu(deviceTitle(device)) {
-                Text("连接：\(device.transport)")
+                Text(device.isKnownUSBReceiver ? "USB 接收器已发现" : "连接 · \(device.connectionLabel)")
                 batteryItems(for: device)
                 Divider()
                 if MouseReadService.canRead(device) || ReclusaBrightnessReadService.canRead(device) {
@@ -63,16 +63,11 @@ struct MenuBarView: View {
 
     private func deviceTitle(_ device: DeviceInfo) -> String {
         let name = device.presentation.name + DeviceDashboard.suffix(for: device, in: manager.physicalDevices)
-        if let reading = batterySummary(device) {
-            let prefix = SystemBatteryService.canRead(device) ? "缓存 " : ""
-            return name + " · " + prefix + "\(reading.percent)%"
+        let summary = manager.cardSummary(for: device)
+        if let title = device.batteryTitle(session: summary.battery, percent: summary.batteryPercent) {
+            return name + " · " + title
         }
-        let session = manager.adapterAssessment(for: device).capability("battery")?.session
-        switch session?.state {
-        case .reading: return name + " · 读取中…"
-        case .failed: return name + " · " + (session?.failureKind?.title ?? "电量未取得")
-        default: return name
-        }
+        return device.isKnownUSBReceiver ? name + " · 接收器" : name
     }
 
     private func batterySummary(_ device: DeviceInfo) -> MenuBatterySummary? { manager.batterySummary(for: device) }
@@ -85,7 +80,11 @@ struct MenuBarView: View {
                 Text("电量：\(battery.percent)% · \(battery.source)")
                 Text("取得于 \(battery.acquiredAt.formatted(date: .abbreviated, time: .shortened))")
             } else {
-                Text("电量：\(capability.session.state.title)\(capability.session.state == .failed ? capability.session.failureKind.map { " · \($0.title)" } ?? "" : "")")
+                Text(device.batteryTitle(session: capability.session, percent: nil)
+                    ?? "电量 · \(capability.session.state.title)")
+                if capability.session.state == .failed {
+                    Text(capability.session.detail)
+                }
                 if let hint = capability.session.batteryRetryHint(for: device) { Text(hint) }
                 if let previous = capability.session.previous {
                     Text("上次电量：\(previous.value) · 历史值")

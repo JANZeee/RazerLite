@@ -36,24 +36,18 @@ public final class PollingRateReadService: MousePollingReadingService, Sendable 
     public static func canRead(_ device: DeviceInfo) -> Bool { controlInterface(in: device) != nil }
 
     public func read(_ device: DeviceInfo) async -> MousePollingReading {
-        await withCheckedContinuation { continuation in
-            HIDOperationExecutor.queue.async {
-                let selection = PollingRateRoute.resolve(device)
-                let interface = selection?.interface
-                var hertz: Int?
-                var issue: MouseReadIssue?
-                do {
-                    guard let selection else { throw MouseQueryError.unavailableInterface }
-                    let transport = try self.transportFactory(selection.interface)
-                    defer { transport.close() }
-                    hertz = try selection.route.read(transport, wait: self.wait)
-                } catch {
-                    issue = MouseReadIssue(field: "pollingRate", message: error.localizedDescription,
-                                           kind: ReadFailureClassifier.classify(error))
-                }
-                continuation.resume(returning: MousePollingReading(deviceID: device.id, interfaceID: interface?.id,
-                                                                    readAt: Date(), configuredHertz: hertz, issue: issue))
-            }
+        await HIDReadScope.perform { scope in
+            let selection = PollingRateRoute.resolve(device)
+            var hertz: Int?
+            var issue: MouseReadIssue?
+            do {
+                guard let selection else { throw MouseQueryError.unavailableInterface }
+                let transport = try scope.open(selection.interface, using: self.transportFactory)
+                defer { transport.close() }
+                hertz = try selection.route.read(transport, wait: self.wait)
+            } catch { issue = .deviceReadFailure(error, field: "pollingRate") }
+            return MousePollingReading(deviceID: device.id, interfaceID: selection?.interface.id,
+                                       readAt: Date(), configuredHertz: hertz, issue: issue)
         }
     }
 }

@@ -217,25 +217,29 @@ public final class DeviceManager: ObservableObject {
 
     /// No startup, refresh or hotplug path calls this method. Only an explicit user action does.
     public func readMouseState(for deviceID: String) async {
-        await readMouse(for: deviceID, dpiOnly: false)
+        _ = await readMouse(for: deviceID, dpiOnly: false)
     }
 
     /// Performance page reads do not require a working battery endpoint or refresh its timestamp.
     public func readMouseDPI(for deviceID: String) async {
+        _ = await queryMouseDPI(for: deviceID)
+    }
+
+    func queryMouseDPI(for deviceID: String) async -> Bool {
         await readMouse(for: deviceID, dpiOnly: true)
     }
 
-    private func readMouse(for deviceID: String, dpiOnly: Bool) async {
+    private func readMouse(for deviceID: String, dpiOnly: Bool) async -> Bool {
         let query: (DeviceInfo) async -> MouseTelemetry
         if dpiOnly {
-            guard let reader = mouseReader as? any MouseDPIReading else { return }
+            guard let reader = mouseReader as? any MouseDPIReading else { return false }
             query = reader.readDPI
         } else {
             query = mouseReader.read
         }
         guard let device = devices.first(where: { $0.id == deviceID }),
               let interface = ViperV4Adapter.controlInterface(in: device),
-              let ticket = beginRead(dpiOnly ? .mouseDPI : .mouse, for: deviceID) else { return }
+              let ticket = beginRead(dpiOnly ? .mouseDPI : .mouse, for: deviceID) else { return false }
         defer { finishOperation(ticket) }
         if dpiOnly { retainMouseBattery(for: device, interface: interface) }
         else { batteryReadouts.removeValue(forKey: deviceID) }
@@ -244,10 +248,10 @@ public final class DeviceManager: ObservableObject {
         hasRequestedQueries = true
         record(dpiOnly ? "读取 \(device.product) 的 DPI 档位。" : "手动读取 \(device.product) 的电量与 DPI。")
         let result = await performRead(ticket) { await query(device) }
-        guard !Task.isCancelled, operations.isCurrent(ticket) else { return }
+        guard !Task.isCancelled, operations.isCurrent(ticket) else { return false }
         guard let current = devices.first(where: { $0.id == deviceID }),
               let currentInterface = ViperV4Adapter.controlInterface(in: current),
-              ViperV4Adapter.isSameInterface(currentInterface, expected: interface) else { return }
+              ViperV4Adapter.isSameInterface(currentInterface, expected: interface) else { return false }
         let matches = result.deviceID == deviceID && result.interfaceID == interface.id
         guard matches, !dpiOnly || (result.batteryPercent == nil && result.issues.allSatisfy { $0.field == "dpi" }
             && (result.dpi != nil) == result.issues.isEmpty) else {
@@ -257,7 +261,7 @@ public final class DeviceManager: ObservableObject {
                 readAt: .now, batteryPercent: nil, dpi: nil, issues: [issue])
             mouseReadingInterfaces[deviceID] = currentInterface
             record(issue.message, isError: true, presentError: false)
-            return
+            return false
         }
         mouseReadouts[deviceID] = result
         mouseReadingInterfaces[deviceID] = currentInterface
@@ -273,6 +277,7 @@ public final class DeviceManager: ObservableObject {
                 record("\(device.product) · \(issue.field)：\(issue.message)", isError: true, presentError: false)
             }
         }
+        return result.dpi != nil && result.issues.isEmpty
     }
 
     public func readPollingRate(for deviceID: String) async {
@@ -284,12 +289,19 @@ public final class DeviceManager: ObservableObject {
         pollingReadingInterfaces.removeValue(forKey: deviceID)
         hasRequestedQueries = true
         record("手动读取 \(device.product) 的回报率配置；不修改频率。")
-        let result = await performRead(ticket) { await self.pollingReader.read(device) }
+        let response = await performRead(ticket) { await self.pollingReader.read(device) }
         guard !Task.isCancelled, operations.isCurrent(ticket) else { return }
         guard let current = devices.first(where: { $0.id == deviceID }),
               let currentInterface = PollingRateReadService.controlInterface(in: current),
-              ViperV4Adapter.isSameInterface(currentInterface, expected: interface),
-              result.deviceID == deviceID, result.interfaceID == interface.id else { return }
+              ViperV4Adapter.isSameInterface(currentInterface, expected: interface) else { return }
+        let result: MousePollingReading
+        if response.deviceID != deviceID || response.interfaceID != interface.id {
+            result = .init(deviceID: deviceID, interfaceID: interface.id, readAt: .now, configuredHertz: nil,
+                issue: .init(field: "pollingRate", message: "回报率响应与设备不符，已丢弃。", kind: .protocolMismatch))
+        } else if (response.configuredHertz == nil) != (response.issue != nil) {
+            result = .init(deviceID: deviceID, interfaceID: interface.id, readAt: .now, configuredHertz: nil,
+                issue: .init(field: "pollingRate", message: "未取得有效的回报率。", kind: .invalidData))
+        } else { result = response }
         pollingReadouts[deviceID] = result
         pollingReadingInterfaces[deviceID] = currentInterface
         if result.issue == nil, result.configuredHertz != nil {
@@ -304,9 +316,13 @@ public final class DeviceManager: ObservableObject {
     }
 
     public func readKeyboardBrightness(for deviceID: String) async {
+        _ = await queryKeyboardBrightness(for: deviceID)
+    }
+
+    func queryKeyboardBrightness(for deviceID: String) async -> Bool {
         guard let device = devices.first(where: { $0.id == deviceID }),
               let route = KeyboardBrightnessReadRoute.resolve(device),
-              let ticket = beginRead(.keyboardBrightness, for: deviceID) else { return }
+              let ticket = beginRead(.keyboardBrightness, for: deviceID) else { return false }
         defer { finishOperation(ticket) }
         let interface = route.interface
         if case .huntsman = route {
@@ -321,7 +337,7 @@ public final class DeviceManager: ObservableObject {
         guard !Task.isCancelled, operations.isCurrent(ticket),
               let current = devices.first(where: { $0.id == deviceID }),
               let currentInterface = KeyboardBrightnessReadRoute.resolve(current)?.interface,
-              currentInterface.matchesSession(interface) else { return }
+              currentInterface.matchesSession(interface) else { return false }
         let reading: KeyboardBrightnessReading
         if result.deviceID != deviceID || result.interfaceID != interface.id
             || (result.hasValue && !route.accepts(region: result.regionID)) {
@@ -339,6 +355,7 @@ public final class DeviceManager: ObservableObject {
         rememberSuccessfulReadings(for: device, fields: ["brightness"])
         record(reading.issue.map { "亮度读取失败：\($0.message)" } ?? "\(device.product) 亮度配置已读取。",
                isError: reading.issue != nil, presentError: false)
+        return reading.hasValue
     }
 
     public func readChargingState(for deviceID: String) async {
@@ -350,12 +367,19 @@ public final class DeviceManager: ObservableObject {
         chargingReadingInterfaces.removeValue(forKey: deviceID)
         hasRequestedQueries = true
         record("手动读取 \(device.product) 的充电状态；不修改设备设置。")
-        let result = await performRead(ticket) { await self.chargingReader.read(device) }
+        let response = await performRead(ticket) { await self.chargingReader.read(device) }
         guard !Task.isCancelled, operations.isCurrent(ticket) else { return }
         guard let current = devices.first(where: { $0.id == deviceID }),
               let currentInterface = ViperV4Adapter.controlInterface(in: current),
-              ViperV4Adapter.isSameInterface(currentInterface, expected: interface),
-              result.deviceID == deviceID, result.interfaceID == interface.id else { return }
+              ViperV4Adapter.isSameInterface(currentInterface, expected: interface) else { return }
+        let result: MouseChargingReading
+        if response.deviceID != deviceID || response.interfaceID != interface.id {
+            result = .init(deviceID: deviceID, interfaceID: interface.id, readAt: .now, state: nil,
+                issue: .init(field: "charging", message: "充电状态响应与设备不符，已丢弃。", kind: .protocolMismatch))
+        } else if (response.state == nil) != (response.issue != nil) {
+            result = .init(deviceID: deviceID, interfaceID: interface.id, readAt: .now, state: nil,
+                issue: .init(field: "charging", message: "未取得有效的充电状态。", kind: .invalidData))
+        } else { result = response }
         chargingReadouts[deviceID] = result
         chargingReadingInterfaces[deviceID] = currentInterface
         rememberSuccessfulReadings(for: device, fields: ticket.operation.fields)
@@ -368,21 +392,20 @@ public final class DeviceManager: ObservableObject {
 
     /// Opening the overview fills gaps only. A failed attempt remains visible until an explicit refresh.
     public func refreshKeyboardPower(for deviceID: String, onlyMissing: Bool) async {
-        guard let generation = operations.generation(for: deviceID),
-              let device = devices.first(where: { $0.id == deviceID }),
-              KeyboardPowerReadService.canRead(device) else { return }
-        for field in [KeyboardPowerField.battery, .charging] {
-            guard await waitUntilAvailable(for: deviceID),
-                  devices.contains(device), operations.generation(for: deviceID) == generation else { return }
-            if onlyMissing {
-                switch field {
-                case .battery where batteryReadouts[deviceID] != nil || keyboardBatteryReadouts[deviceID] != nil: continue
-                case .charging where keyboardChargingReadouts[deviceID] != nil: continue
-                default: break
-                }
-            }
-            await readKeyboardPower(for: deviceID, field: field)
+        guard let device = devices.first(where: { $0.id == deviceID }),
+              let connection = operations.connection(for: device), KeyboardPowerReadService.canRead(device),
+              await waitUntilAvailable(for: deviceID), !Task.isCancelled,
+              operations.connection(for: device) == connection, !isDeviceBusy(deviceID) else { return }
+        let initial = adapterAssessment(for: device)
+        if onlyMissing && initial.hasReceiverTimeout { return }
+        if !onlyMissing || initial.capability("battery")?.session.state == .notRead {
+            await readKeyboardPower(for: deviceID, field: .battery)
         }
+        guard !Task.isCancelled, operations.connection(for: device) == connection, !isDeviceBusy(deviceID) else { return }
+        let assessment = adapterAssessment(for: device)
+        guard assessment.capability("battery")?.session.state == .succeeded,
+              !onlyMissing || assessment.capability("charging")?.session.state == .notRead else { return }
+        await readKeyboardPower(for: deviceID, field: .charging)
     }
 
     public func readKeyboardPower(for deviceID: String, field: KeyboardPowerField) async {
@@ -1378,14 +1401,17 @@ public final class DeviceManager: ObservableObject {
 
     private func performRead<Value: Sendable>(_ ticket: DeviceOperationTicket,
                                               operation: () async -> Value) async -> Value {
-        await withTaskCancellationHandler(operation: operation, onCancel: {
+        await withTaskCancellationHandler {
+            await HIDReadScope.$current.withValue(ticket.readScope) { await operation() }
+        } onCancel: {
+            ticket.readScope.cancel()
             Task { @MainActor [weak self] in
                 guard let self, self.operations.isCurrent(ticket) else { return }
                 self.operations.cancel(ticket)
                 self.cancelledReadFields[ticket.deviceID, default: []].formUnion(ticket.operation.fields)
                 self.syncOperationActivity()
             }
-        })
+        }
     }
 
     private func finishOperation(_ ticket: DeviceOperationTicket) {
@@ -1419,7 +1445,11 @@ public final class DeviceManager: ObservableObject {
             systemBattery: systemBatteryReadings[device.id], polling: pollingReadouts[device.id], charging: chargingReadouts[device.id],
             keyboardBattery: keyboardBatteryReadouts[device.id], keyboardCharging: keyboardChargingReadouts[device.id], keyboardBrightness: keyboardBrightnessReadouts[device.id], simulation: isSimulation)
         for capability in assessment.capabilities where fields.contains(capability.id) && capability.session.state == .succeeded {
-            if let sample = capability.session.sample { lastSuccessfulReadings[device.id, default: [:]][capability.id] = sample }
+            if let sample = capability.session.sample {
+                // A successful preflight or readback supersedes a previous cancelled query too.
+                cancelledReadFields[device.id]?.remove(capability.id)
+                lastSuccessfulReadings[device.id, default: [:]][capability.id] = sample
+            }
         }
     }
 

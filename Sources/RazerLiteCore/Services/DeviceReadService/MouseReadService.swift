@@ -6,18 +6,31 @@ public struct MouseReadIssue: Codable, Equatable, Sendable {
     /// Stable category when this issue came from a failed read; nil keeps older export compatibility.
     public let kind: ReadFailureKind?
 
-    public init(field: String, message: String, kind: ReadFailureKind? = nil) {
+    /// Present only for a matching, validated device status. An OS timeout has no device code.
+    public let deviceStatus: UInt8?
+
+    public init(field: String, message: String, kind: ReadFailureKind? = nil, deviceStatus: UInt8? = nil) {
         self.field = field
         self.message = message
         self.kind = kind
+        self.deviceStatus = deviceStatus
     }
 
     /// A matching status reply is distinct from an IOKit timeout with no reply.
     static func deviceReadFailure(_ error: any Error, field: String) -> Self {
-        let statusTimeout = field == "battery" && (error as? DeviceQueryError) == .rejected(0x04)
-        return .init(field: field,
-                     message: statusTimeout ? "设备返回电量查询超时（0x04），可唤醒外设后重试。" : error.localizedDescription,
-                     kind: ReadFailureClassifier.classify(error))
+        let code: UInt8?
+        if case let .rejected(status) = error as? DeviceQueryError { code = status }
+        else { code = nil }
+        let kind = ReadFailureClassifier.classify(error)
+        let message: String
+        if code == 0x04 {
+            message = "设备返回查询超时（0x04），请唤醒外设后重试。"
+        } else if kind == .timeout {
+            message = "通信超时，未取得有效响应。请检查连接后重试。"
+        } else {
+            message = error.localizedDescription
+        }
+        return .init(field: field, message: message, kind: kind, deviceStatus: code)
     }
 }
 
@@ -60,14 +73,12 @@ public final class MouseReadService: MouseStatusReading, Sendable {
     }
 
     private func read(_ device: DeviceInfo, includeBattery: Bool) async -> MouseTelemetry {
-        await withCheckedContinuation { continuation in
-            HIDOperationExecutor.queue.async {
-                continuation.resume(returning: Self.performRead(device, includeBattery: includeBattery, factory: self.transportFactory))
-            }
+        await HIDReadScope.perform { scope in
+            Self.performRead(device, includeBattery: includeBattery, scope: scope, factory: self.transportFactory)
         }
     }
 
-    private static func performRead(_ device: DeviceInfo, includeBattery: Bool,
+    private static func performRead(_ device: DeviceInfo, includeBattery: Bool, scope: HIDReadScope,
                                     factory: (HIDInterface) throws -> any HIDFeatureTransport) -> MouseTelemetry {
         let interface = ViperV4Adapter.controlInterface(in: device)
         var battery: Int?
@@ -77,7 +88,7 @@ public final class MouseReadService: MouseStatusReading, Sendable {
         var field = includeBattery ? "interface" : "dpi"
         do {
             guard let interface else { throw MouseQueryError.unavailableInterface }
-            let transport = try factory(interface)
+            let transport = try scope.open(interface, using: factory)
             defer { transport.close() }
             let client = ViperV4ControlClient(transport: transport)
             if includeBattery {
@@ -96,7 +107,7 @@ public final class MouseReadService: MouseStatusReading, Sendable {
 }
 
 extension MouseReadService: MouseDPIReading {
-    func readDPI(_ device: DeviceInfo) async -> MouseTelemetry {
+    public func readDPI(_ device: DeviceInfo) async -> MouseTelemetry {
         await read(device, includeBattery: false)
     }
 }

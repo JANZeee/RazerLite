@@ -19,7 +19,8 @@ struct KeyboardPowerPanel: View {
                     powerField(.battery, session: battery, summary: summary)
                     Divider().frame(height: 42)
                     powerField(.charging, session: charging)
-                    if reclusa {
+                    let needRetry = battery?.needsManualRetry == true || charging?.needsManualRetry == true
+                    if reclusa && !needRetry && !assessment.hasReceiverTimeout {
                         Button {
                             Task {
                                 guard matches(target), !manager.isDeviceBusy(device.id) else { return }
@@ -28,17 +29,17 @@ struct KeyboardPowerPanel: View {
                         } label: {
                             Label("刷新", systemImage: "arrow.clockwise")
                         }
-                        .help("重新读取电量和充电状态")
+                        .help("先读取电量，成功后再查询充电状态")
                     } else {
-                        // Unverified hardware uses independent manual probes, never a combined action.
+                        // Failures can be retried independently. Experimental routes are always manual.
                         VStack(alignment: .trailing, spacing: 6) {
-                            Button("试读电量") {
+                            Button(reclusa ? "读取电量" : "试读电量") {
                                 Task {
                                     guard let target, matches(target), !manager.isDeviceBusy(device.id) else { return }
                                     await manager.readBattery(for: device, target: target)
                                 }
                             }
-                            Button("试读充电状态") {
+                            Button(reclusa ? "读取充电状态" : "试读充电状态") {
                                 Task {
                                     guard matches(target), !manager.isDeviceBusy(device.id) else { return }
                                     await manager.readKeyboardPower(for: device.id, field: .charging)
@@ -56,7 +57,7 @@ struct KeyboardPowerPanel: View {
             }
         }
         .task(id: target) {
-            guard target?.backend == .reclusaMini65USB, matches(target) else { return }
+            guard device.isKnownUSBReceiver, target?.backend == .reclusaMini65USB, matches(target) else { return }
             await manager.refreshKeyboardPower(for: device.id, onlyMissing: true)
         }
     }
@@ -93,7 +94,7 @@ struct KeyboardPowerPanel: View {
 
     @ViewBuilder private func failure(_ field: KeyboardPowerField, session: CapabilitySession?) -> some View {
         if let session, session.state == .failed {
-            Label("\(field.title) · \(session.detail)", systemImage: "exclamationmark.circle")
+            Label("\(field.title) · \(session.readHint(for: device))", systemImage: "exclamationmark.circle")
                 .font(.system(size: 11)).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }

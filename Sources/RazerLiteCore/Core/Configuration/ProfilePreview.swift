@@ -101,16 +101,42 @@ extension DeviceManager {
         return ProfileReadings(dpi: dpi, brightnessPercent: percent, pollingHertz: rate, target: model)
     }
 
-    /// Explicit refresh of the two editable settings. Never queries power or arms a change.
+    /// Opening a settings page is not a retry. A previous attempt (even one
+    /// that was cancelled) must wait for an explicit action on that field.
+    public func loadMissingSettings(at destination: ProfileDestination) async {
+        await readSettings(at: destination, onlyMissing: true)
+    }
+
     public func refreshProfileReadings(at destination: ProfileDestination) async {
+        await readSettings(at: destination, onlyMissing: false)
+    }
+
+    private func readSettings(at destination: ProfileDestination, onlyMissing: Bool) async {
         let device = destination.device
-        guard !Task.isCancelled, profileDestination(for: device) == destination, !isDeviceBusy(device.id),
+        guard !Task.isCancelled, profileDestination(for: device) == destination,
               let model = ProfileDeviceTarget(device: device) else { return }
-        switch model.kind {
-        case .viperV4ProDPI: await readMouseDPI(for: device.id)
-        case .reclusaMini65USB: await readKeyboardBrightness(for: device.id)
+        if onlyMissing {
+            guard await waitUntilAvailable(for: device.id) else { return }
         }
         guard !Task.isCancelled, profileDestination(for: device) == destination, !isDeviceBusy(device.id) else { return }
+        let first = model == .viperV4ProDPI ? "dpi" : "brightness"
+        let assessment = adapterAssessment(for: device)
+        let state = assessment.capability(first)?.session.state
+        if onlyMissing {
+            // Merely changing pages after an unanswered query should not send more GETs.
+            guard state == .notRead || state == .succeeded,
+                  !assessment.hasReceiverTimeout else { return }
+        }
+        if !onlyMissing || state == .notRead {
+            switch model.kind {
+            case .viperV4ProDPI: guard await queryMouseDPI(for: device.id) else { return }
+            case .reclusaMini65USB: guard await queryKeyboardBrightness(for: device.id) else { return }
+            }
+        }
+        guard !Task.isCancelled, !isDeviceBusy(device.id),
+              let values = profileReadings(at: destination),
+              model == .viperV4ProDPI ? values.dpi != nil : values.brightnessPercent != nil,
+              !onlyMissing || adapterAssessment(for: device).capability("polling")?.session.state == .notRead else { return }
         await readPollingRate(for: device.id)
     }
 }

@@ -174,10 +174,10 @@ struct DeviceSidebarContent: View {
                     Text(device.presentation.name + suffix).font(.system(size: 12, weight: selected ? .semibold : .medium))
                         .lineLimit(1).truncationMode(.middle)
                     HStack(spacing: 5) {
-                        Text(device.isVirtual ? device.presentation.subtitle : device.transport)
+                        Text(device.isVirtual ? device.presentation.subtitle : device.connectionLabel)
                         if let power {
                             Text("·")
-                            Label("\(power.percent)%", systemImage: batterySymbol(power.percent))
+                            Label((SystemBatteryService.canRead(device) ? "缓存 " : "") + "\(power.percent)%", systemImage: batterySymbol(power.percent))
                                 .monospacedDigit()
                                 .foregroundStyle(theme.batteryColor(power.percent, normal: .secondary))
                         }

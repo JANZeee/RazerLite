@@ -6,14 +6,31 @@ struct RazerLiteProbe {
     @MainActor
     static func main() {
         let args = Array(CommandLine.arguments.dropFirst())
-        if args.contains("--help") {
-            print("razerlite-probe [--include-inputs | --all] [--watch SECONDS] [READ_OPTION] [--device-id ID]\n默认仅枚举雷蛇 HID 属性。--include-inputs 加入其他品牌外接键鼠，--all 显示所有 HID。\nREAD_OPTION 一次只选一个：\n--read-batteries 按当前发现范围一次刷新已核验的 Viper、Reclusa 与可用的系统蓝牙电量，不与 --all、--device-id 或其他读取组合。\n--read-battery 独立读取 Viper V4 Pro 电量，不查询 DPI、充电或修改设置。\n--read-mouse 显式发送 Viper V4 Pro 电量与 DPI 查询，无设置命令。\n--read-polling-rate 仅读取已适配 Viper / Reclusa USB 回报率配置，不设置频率，也不是实测输入频率。\n--read-charging 独立读取 Viper V4 Pro 充电标志，不修改设置。\n--read-system-battery 按需读取一台匹配的蓝牙设备的 macOS 电量，不发送 Feature Report。\n--read-keyboard-battery 读取 1532:02D2 / 02F5 键盘电量；具体型号验证边界见适配清单。\n--read-keyboard-charging 独立试读同一键盘的充电标志，不切换模式或设置设备。\n--read-keyboard-brightness 试读 Reclusa Mini 65% 1532:02F5 USB 的灯区与配置槽 1 亮度；不改变灯光或配置槽。\n--read-huntsman-brightness 仅手动试读 Huntsman Signature Edition 1532:02D8 USB 的灯区与配置槽 1 亮度，需接口和报文布局匹配。\n--watch 向 stderr 输出插拔事件，结束时 stdout 输出 JSON；不能与读取选项组合。")
+        if args == ["--help"] {
+            print("""
+                razerlite-probe [--include-inputs | --all] [--watch SECONDS] [READ_OPTION] [--device-id ID]
+                默认仅枚举雷蛇 HID 属性。--include-inputs 加入其他品牌外接键鼠，--all 显示所有 HID。
+                READ_OPTION 一次只选一个：
+                --read-batteries 按当前发现范围一次刷新已核验的 Viper、Reclusa 与可用的系统蓝牙电量，不与 --all、--device-id 或其他读取组合。
+                --read-battery 独立读取 Viper V4 Pro 电量，不查询 DPI、充电或修改设置。
+                --read-dpi 仅查询唯一匹配的 Viper V4 Pro USB 接收器 1532:00E6 的 DPI 档位，不查询电量或修改设置。多台时用 --device-id 指定。
+                --read-mouse 显式发送 Viper V4 Pro 电量与 DPI 查询，无设置命令。
+                --read-polling-rate 仅读取已适配 Viper / Reclusa USB 回报率配置，不设置频率，也不是实测输入频率。
+                --read-charging 独立读取 Viper V4 Pro 充电标志，不修改设置。
+                --read-system-battery 按需读取一台匹配的蓝牙设备的 macOS 电量，不发送 Feature Report。
+                --read-keyboard-battery 读取 1532:02D2 / 02F5 键盘电量；具体型号验证边界见适配清单。
+                --read-keyboard-charging 独立试读同一键盘的充电标志，不切换模式或设置设备。
+                --read-keyboard-brightness 试读 Reclusa Mini 65% 1532:02F5 USB 的灯区与配置槽 1 亮度；不改变灯光或配置槽。
+                --read-huntsman-brightness 仅手动试读 Huntsman Signature Edition 1532:02D8 USB 的灯区与配置槽 1 亮度，需接口和报文布局匹配。
+                --watch 向 stderr 输出插拔事件，结束时 stdout 输出 JSON；不能与读取选项组合。
+                """)
             return
         }
         var duration = 0.0
         var all = false
         var includeInputs = false
         var readMouse = false
+        var readDPI = false
         var readBattery = false
         var readBatteries = false
         var readSystemBattery = false
@@ -24,12 +41,16 @@ struct RazerLiteProbe {
         var readKeyboardBrightness = false
         var readHuntsmanBrightness = false
         var selectedID: String?
+        var seen = Set<String>()
         var index = 0
         while index < args.count {
+            guard seen.insert(args[index]).inserted else { fail("参数 \(args[index]) 不能重复。") }
             switch args[index] {
+            case "--help": fail("--help 需要单独使用。")
             case "--all": all = true
             case "--include-inputs": includeInputs = true
             case "--read-mouse": readMouse = true
+            case "--read-dpi": readDPI = true
             case "--read-battery": readBattery = true
             case "--read-batteries": readBatteries = true
             case "--read-system-battery": readSystemBattery = true
@@ -41,7 +62,10 @@ struct RazerLiteProbe {
             case "--read-huntsman-brightness": readHuntsmanBrightness = true
             case "--device-id":
                 index += 1
-                guard index < args.count else { fail("--device-id 需要枚举结果中的设备 ID。") }
+                guard index < args.count, !args[index].hasPrefix("-"),
+                      !args[index].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    fail("--device-id 需要枚举结果中的设备 ID。")
+                }
                 selectedID = args[index]
             case "--watch":
                 index += 1
@@ -52,7 +76,7 @@ struct RazerLiteProbe {
             }
             index += 1
         }
-        let readCount = [readMouse, readBattery, readBatteries, readSystemBattery, readPolling, readCharging,
+        let readCount = [readMouse, readDPI, readBattery, readBatteries, readSystemBattery, readPolling, readCharging,
                          readKeyboardBattery, readKeyboardCharging, readKeyboardBrightness, readHuntsmanBrightness]
             .filter { $0 }.count
         if readCount > 1 { fail("请一次选择一个读取后端。") }
@@ -166,22 +190,37 @@ struct RazerLiteProbe {
             queryFailed = !reading.isValid
             if let issue = reading.issue { stderr("\(issue.kind?.title ?? "读取失败")：\(issue.message)") }
         }
-        if readMouse {
+        if readMouse || readDPI {
             let candidates = DeviceInfo.group(records).filter {
                 MouseReadService.canRead($0) && (selectedID == nil || $0.id == selectedID)
+                    && (!readDPI || $0.isKnownUSBReceiver)
             }
-            guard candidates.count == 1, let device = candidates.first else {
+            guard candidates.count == 1, let device = candidates.first,
+                  let controlID = MouseReadService.interfaceID(for: device) else {
+                if readDPI {
+                    fail("未找到唯一可独立读取 DPI 的 Viper V4 Pro USB 接收器 1532:00E6；多台设备请用 --device-id 指定枚举 ID。")
+                }
                 fail("未找到唯一可查询的 Viper V4 Pro；多台设备请用 --device-id 指定枚举 ID。")
             }
-            stderr("手动查询：\(device.product)，仅电量与 DPI。")
-            let reading = readOnce(device)
+            stderr(readDPI ? "仅查询 \(device.product) 的 DPI 档位，不读取电量。" : "手动查询：\(device.product)，仅电量与 DPI。")
+            let reading = readOnce(device, dpiOnly: readDPI)
             discovery.refresh()
-            guard let current = DeviceInfo.group(records).first(where: { $0.id == device.id }), current == device else {
+            guard reading.deviceID == device.id, reading.interfaceID == controlID,
+                  let current = DeviceInfo.group(records).first(where: { $0.id == device.id }), current == device else {
                 fail("读取期间设备已变化，未导出旧状态。")
             }
+            if readDPI {
+                guard reading.batteryPercent == nil, reading.issues.allSatisfy({ $0.field == "dpi" }),
+                      (reading.dpi != nil) == reading.issues.isEmpty else {
+                    fail("独立 DPI 查询结果异常，已丢弃。")
+                }
+                queryFailed = reading.dpi == nil
+                for issue in reading.issues { stderr("DPI 读取失败：\(issue.message)") }
+            } else {
+                queryFailed = !reading.isComplete
+                for issue in reading.issues { stderr("\(issue.field): \(issue.message)") }
+            }
             readouts[device.id] = reading
-            queryFailed = !reading.isComplete
-            for issue in reading.issues { stderr("\(issue.field): \(issue.message)") }
         }
         if readPolling {
             let candidates = DeviceInfo.group(records).filter {
@@ -294,15 +333,20 @@ struct RazerLiteProbe {
     private static func watch(for seconds: TimeInterval) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
 
     @MainActor
-    private static func readOnce(_ device: DeviceInfo) -> MouseTelemetry {
+    private static func readOnce(_ device: DeviceInfo, dpiOnly: Bool) -> MouseTelemetry {
         var result: MouseTelemetry?
         Task { @MainActor in
-            result = await MouseReadService().read(device)
+            let reader = MouseReadService()
+            if dpiOnly {
+                result = await reader.readDPI(device)
+            } else {
+                result = await reader.read(device)
+            }
             CFRunLoopStop(CFRunLoopGetMain())
         }
         // Preserve the CLI's main CF run loop while its serial I/O worker handles the query.
         CFRunLoopRun()
-        guard let result else { fail("查询未返回结果。") }
+        guard let result else { fail(dpiOnly ? "DPI 读取失败，未返回结果。" : "查询未返回结果。") }
         return result
     }
 

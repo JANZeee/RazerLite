@@ -79,10 +79,10 @@ extension DeviceInfo {
         if isVirtual {
             return DevicePresentation(name: "虚拟 HID", subtitle: "Razer DriverKit", icon: "cpu", isKeyboard: false)
         }
-        if vendorID == 0x1532, productID == 0x02D2 {
+        if vendorID == 0x1532, productID == 0x02D2, transport == "USB" {
             return DevicePresentation(name: "BlackWidow V4", subtitle: "Low-profile TKL · HyperSpeed", icon: "keyboard", isKeyboard: true)
         }
-        if vendorID == 0x1532, productID == 0x00E6 {
+        if isKnownUSBReceiver, productID == 0x00E6 {
             return DevicePresentation(name: "Viper V4 Pro", subtitle: "HyperSpeed", icon: "computermouse", isKeyboard: false)
         }
         let displayName = modelReference?.name ?? product

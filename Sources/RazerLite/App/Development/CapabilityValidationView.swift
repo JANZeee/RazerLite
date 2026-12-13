@@ -15,7 +15,7 @@ struct CapabilityValidationView: View {
             do {
                 guard session.manager.isSimulation else { throw CocoaError(.coderInvalidValue) }
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                for scenario in [OfflineScenario.unread, .keyboard, .bluetooth, .partial, .retryFailed, .timeout, .empty, .mixedBrands] {
+                for scenario in [OfflineScenario.unread, .keyboard, .bluetooth, .partial, .retryFailed, .timeout, .receiverOnly, .empty, .mixedBrands] {
                     await session.load(scenario)
                     try session.manager.snapshotData().write(to: directory.appendingPathComponent("\(scenario.rawValue).json"))
                     for (name, scheme) in [("light", ColorScheme.light), ("dark", .dark)] {
@@ -24,6 +24,10 @@ struct CapabilityValidationView: View {
                                 try renderOverview(device, scheme: scheme, at: directory.appendingPathComponent("mixed-\(device.kind.rawValue)-\(name).png"))
                             }
                             continue
+                        }
+                        if let device = session.manager.devices.first, MouseReadService.canRead(device) {
+                            try renderOverview(device, scheme: scheme,
+                                at: directory.appendingPathComponent("viper-\(scenario.rawValue)-\(name).png"))
                         }
                         if let device = session.manager.devices.first, scenario != .timeout {
                             if scenario == .keyboard {
@@ -56,7 +60,7 @@ struct CapabilityValidationView: View {
                 }
                 try await validateBatteryDashboard(in: directory)
                 try await validateProfiles(in: directory)
-                try Data("Capabilities, Huntsman review and readback, battery dashboard, profile library, backup/recovery, previews and confirmation rendered with synthetic services only. Connection-check JSON is included. Native scrolling, disclosure, toolbar, menu and export interactions require separate verification.\n".utf8)
+                try Data("Capabilities, Viper receiver states, Huntsman review and readback, battery dashboard, profile library, backup/recovery, previews and confirmation rendered with synthetic services only. Connection-check JSON is included. Native scrolling, disclosure, toolbar, menu and export interactions require separate verification.\n".utf8)
                     .write(to: directory.appendingPathComponent("success.txt"))
             } catch {
                 try? Data(error.localizedDescription.utf8).write(to: directory.appendingPathComponent("error.txt"))
@@ -239,7 +243,8 @@ struct CapabilityValidationView: View {
         let view = VStack(alignment: .leading, spacing: 14) {
             Label("模拟数据", systemImage: "testtube.2").font(.caption).foregroundStyle(.orange)
             DevicePageContent(device: device, logs: [], state: DeviceDetailState(),
-                dpiManager: session.manager, profiles: session.profiles)
+                telemetry: session.manager.mouseReadouts[device.id], polling: session.manager.pollingReadouts[device.id],
+                charging: session.manager.chargingReadouts[device.id], dpiManager: session.manager, profiles: session.profiles)
         }.padding(28).frame(width: 704).background(RazerTheme(scheme: scheme).canvas).environment(\.colorScheme, scheme)
         try renderNative(view, scheme: scheme, at: url)
     }
