@@ -14,7 +14,17 @@ public struct BatteryReading: Codable, Equatable, Sendable {
     public let acquiredAt: Date
     public let source: BatteryValueSource
     public let issue: MouseReadIssue?
-    public var isValid: Bool { issue == nil && percent.map { (0...100).contains($0) } == true }
+    /// Optional for pre-0.18 diagnostic exports. Never includes an address or raw snapshot.
+    public internal(set) var systemSource: SystemBatterySource? = nil
+    public var sourceTitle: String {
+        if source == .systemCache, let systemSource { return systemSource.cacheTitle }
+        return source.title
+    }
+
+    public var isValid: Bool {
+        issue == nil && percent.map { (0...100).contains($0) } == true
+            && (backend == .macOSBluetoothBattery ? source == .systemCache : source == .device && systemSource == nil)
+    }
 
     func matches(_ device: DeviceInfo) -> Bool {
         device.id == deviceID && device.interfaces.map(\.id).sorted() == interfaceIDs
@@ -49,7 +59,7 @@ public final class ViperBatteryReadService: BatteryReadingService, Sendable {
                     let transport = try self.transportFactory(interface)
                     defer { transport.close() }
                     percent = try ViperV4ReadProtocol.batteryPercent(ViperV4ControlClient(transport: transport).query(.battery))
-                } catch { issue = .init(field: "battery", message: error.localizedDescription, kind: ReadFailureClassifier.classify(error)) }
+                } catch { issue = .deviceReadFailure(error, field: "battery") }
                 continuation.resume(returning: .init(deviceID: device.id, interfaceIDs: device.interfaces.map(\.id).sorted(),
                     backend: .viperV4USB, percent: percent, acquiredAt: .now, source: .device, issue: issue))
             }

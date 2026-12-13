@@ -143,6 +143,15 @@ public final class OfflineScenarioSession: ObservableObject {
     }
 
     public func finishReads() async { await services.releaseReads() }
+    public func simulateBatteryTimeouts() async -> BatteryBatchResult? {
+        guard scenario == .desktop else { return nil }
+        let token = generation
+        await services.configure(.receiverOnly)
+        guard token == generation else { return nil }
+        let result = await manager.refreshBatteries(manager.batteryBatchPlan)
+        if token == generation { await services.configure(.desktop) }
+        return result
+    }
     public func setDPIOutcome(_ value: OfflineDPIOutcome) async { await services.setDPIOutcome(value) }
 
     public func disconnect() {
@@ -174,8 +183,10 @@ public final class OfflineScenarioSession: ObservableObject {
                 maxInputReportSize: input, maxOutputReportSize: output, maxFeatureReportSize: feature,
                 registryClass: "OfflineFixture", observedDrivers: [], isVirtual: false, reportLayout: layout)
         }
+        let batteryLayout = HIDReportLayout(reports: [.init(kind: .feature, reportID: 0, bitCount: 720)])
         func mouse(_ offset: UInt64) -> HIDInterface {
-            interface(offset, pid: 0x00E6, name: "Razer Viper V4 Pro", number: 3, page: 12, usage: 1, input: 0, feature: 90)
+            interface(offset, pid: 0x00E6, name: "Razer Viper V4 Pro", number: 3, page: 12, usage: 1, input: 0, feature: 90,
+                      version: 0x0101, layout: batteryLayout)
         }
         switch scenario {
         case .empty: return []
@@ -204,10 +215,10 @@ public final class OfflineScenarioSession: ObservableObject {
                               number: 2, page: 1, usage: 2, input: 8, feature: 90)]
         case .observedKeyboard, .keyboardLighting:
             return [
-                interface(10, pid: 0x02F5, name: "Razer Reclusa Mini 65%", number: 0, page: 1, usage: 2, input: 8, feature: 0),
-                interface(11, pid: 0x02F5, name: "Razer Reclusa Mini 65%", number: 1, page: 1, usage: 6, input: 48, feature: 1),
-                interface(12, pid: 0x02F5, name: "Razer Reclusa Mini 65%", number: 2, page: 1, usage: 6, input: 8, feature: 0),
-                interface(13, pid: 0x02F5, name: "Razer Reclusa Mini 65%", number: 3, page: 12, usage: 1, input: 0, feature: 90)
+                interface(10, pid: 0x02F5, name: "Razer Reclusa Mini 65%", number: 0, page: 1, usage: 2, input: 8, feature: 0, version: 0x0404),
+                interface(11, pid: 0x02F5, name: "Razer Reclusa Mini 65%", number: 1, page: 1, usage: 6, input: 48, feature: 1, version: 0x0404),
+                interface(12, pid: 0x02F5, name: "Razer Reclusa Mini 65%", number: 2, page: 1, usage: 6, input: 8, feature: 0, version: 0x0404),
+                interface(13, pid: 0x02F5, name: "Razer Reclusa Mini 65%", number: 3, page: 12, usage: 1, input: 0, feature: 90, version: 0x0404, layout: batteryLayout)
             ]
         case .bluetooth:
             return [interface(10, pid: 0x00D5, name: "BSK MOBILE", number: 0, page: 1, usage: 2, input: 8, feature: 0, bluetooth: true)]
@@ -433,13 +444,22 @@ private struct OfflineBatteryReader: BatteryReadingService {
             percent: value.issue == nil ? 15 : nil, acquiredAt: .now, source: .device, issue: value.issue)
     }
 }
-private struct OfflineMouseReader: MouseStatusReading {
+private struct OfflineMouseReader: MouseDPIReading {
     let services: OfflineServices
     func read(_ device: DeviceInfo) async -> MouseTelemetry {
         let value = await services.read(device, operation: "mouse")
         return MouseTelemetry(deviceID: device.id, interfaceID: MouseReadService.interfaceID(for: device), readAt: Date(),
             batteryPercent: value.issue == nil ? (device.interfaces[0].id % 100 == 20 ? 38 : 76) : value.scenario == .partial ? 76 : nil,
             dpi: value.issue == nil ? value.dpi : nil, issues: value.issue.map { [$0] } ?? [])
+    }
+    func readDPI(_ device: DeviceInfo) async -> MouseTelemetry {
+        let value = await services.read(device, operation: "dpi-only")
+        let issue = value.issue.map {
+            MouseReadIssue(field: "dpi", message: value.scenario == .partial ? "模拟：DPI 响应校验失败。" : $0.message,
+                           kind: $0.kind)
+        }
+        return MouseTelemetry(deviceID: device.id, interfaceID: MouseReadService.interfaceID(for: device), readAt: .now,
+                              batteryPercent: nil, dpi: issue == nil ? value.dpi : nil, issues: issue.map { [$0] } ?? [])
     }
 }
 private struct OfflinePollingReader: MousePollingReadingService {
@@ -461,7 +481,11 @@ private struct OfflineChargingReader: MouseChargingReadingService {
 private struct OfflineKeyboardReader: KeyboardPowerReadingService {
     let services: OfflineServices
     func read(_ device: DeviceInfo, field: KeyboardPowerField) async -> KeyboardPowerReading {
-        _ = await services.read(device, operation: "keyboard-\(field.rawValue)")
+        let context = await services.read(device, operation: "keyboard-\(field.rawValue)")
+        if field == .battery, context.scenario == .receiverOnly {
+            return KeyboardPowerReading(deviceID: device.id, interfaceID: KeyboardPowerReadService.controlInterface(in: device)?.id,
+                field: field, readAt: Date(), batteryPercent: nil, chargingState: nil, issue: context.issue)
+        }
         return KeyboardPowerReading(deviceID: device.id, interfaceID: KeyboardPowerReadService.controlInterface(in: device)?.id,
             field: field, readAt: Date(), batteryPercent: field == .battery ? (ReclusaBrightnessReadService.canRead(device) ? 78 : 0) : nil,
             chargingState: field == .charging ? .charging : nil, issue: nil)

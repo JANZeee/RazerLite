@@ -1,11 +1,12 @@
 import Foundation
 
 enum DeviceOperation: Sendable {
-    case mouse, battery, polling, charging, keyboardBattery, keyboardCharging, systemBattery, dpiPrepare, dpiApply, pollingPrepare, pollingApply, keyboardBrightness, brightnessPrepare, brightnessApply
+    case mouse, mouseDPI, battery, polling, charging, keyboardBattery, keyboardCharging, systemBattery, dpiPrepare, dpiApply, pollingPrepare, pollingApply, keyboardBrightness, brightnessPrepare, brightnessApply
 
     var fields: Set<String> {
         switch self {
         case .mouse: ["battery", "dpi", "stages"]
+        case .mouseDPI: ["dpi", "stages"]
         case .polling: ["polling"]
         case .keyboardBrightness: ["brightness"]
         case .charging, .keyboardCharging: ["charging"]
@@ -40,6 +41,8 @@ final class DeviceOperationCoordinator {
     }
     private struct Session {
         let generation = UUID()
+        // A more recent user operation supersedes any queued batch action.
+        var revision = UUID()
         let route: Route
     }
     private struct Reservation {
@@ -49,6 +52,7 @@ final class DeviceOperationCoordinator {
     private var sessions: [String: Session] = [:]
     private var reservations: [String: Reservation] = [:]
     var hasReservations: Bool { !reservations.isEmpty }
+    func revision(for deviceID: String) -> UUID? { sessions[deviceID]?.revision }
     func generation(for deviceID: String) -> UUID? { sessions[deviceID]?.generation }
 
     /// Returns IDs whose session changed, so callers can discard cached values too.
@@ -78,6 +82,7 @@ final class DeviceOperationCoordinator {
     func begin(_ operation: DeviceOperation, for deviceID: String) -> DeviceOperationTicket? {
         guard reservations[deviceID] == nil, let session = sessions[deviceID] else { return nil }
         let ticket = DeviceOperationTicket(deviceID: deviceID, generation: session.generation, operation: operation)
+        sessions[deviceID]?.revision = ticket.id
         reservations[deviceID] = Reservation(ticket: ticket)
         return ticket
     }

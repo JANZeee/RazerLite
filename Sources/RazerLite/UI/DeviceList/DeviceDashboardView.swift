@@ -11,7 +11,16 @@ struct DeviceDashboardView: View {
         let devices = manager.physicalDevices
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                Text("全部设备").font(.system(size: 25, weight: .semibold)).tracking(-0.5)
+                HStack(spacing: 14) {
+                    Text("全部设备").font(.system(size: 25, weight: .semibold)).tracking(-0.5)
+                    Spacer()
+                    if let last = manager.lastBatteryBatch, last.total > 1, manager.batteryBatchProgress == nil {
+                        Text(last.summary).font(.callout).foregroundStyle(.secondary)
+                            .help("上次批量读取结果，忙碌或连接已变化的设备会跳过。")
+                    }
+                    BatteryRefreshButton(manager: manager, inMenu: false)
+                        .controlSize(.large).fixedSize()
+                }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 285), spacing: 18)], spacing: 18) {
                     ForEach(devices) { device in
                         let summary = manager.cardSummary(for: device)
@@ -46,7 +55,8 @@ private struct DeviceCard: View {
         guard let battery = summary.battery else { return "仅设备信息" }
         switch battery.state {
         case .reading: return "电量读取中…"
-        case .failed, .cancelled: return "重试电量"
+        case .failed: return (battery.failureKind?.title ?? "未取得") + " · 重试"
+        case .cancelled: return "重试电量"
         case .succeeded: return "刷新电量"
         default: return "读取电量"
         }
@@ -63,7 +73,7 @@ private struct DeviceCard: View {
                         Button(action: readBattery) {
                             HStack(spacing: 6) {
                                 if let percent = summary.batteryPercent, let time = battery.at {
-                                    Text(SystemBatteryService.canRead(device) ? "系统缓存" : time.formatted(date: .omitted, time: .shortened))
+                                    Text((SystemBatteryService.canRead(device) ? "系统缓存 · " : "") + time.formatted(date: .omitted, time: .shortened))
                                         .foregroundStyle(Color.secondary)
                                     HStack(spacing: 4) {
                                         Image(systemName: batterySymbol(percent))
@@ -120,7 +130,11 @@ private struct DeviceCard: View {
                         Text(value).help("回报率配置 · " + readingHint(rate))
                     }
                     if summary.primary?.value == nil && summary.polling?.value == nil {
-                        Text("\(device.kind.title) · \(device.interfaces.count) 个 HID 接口")
+                        if let hint = summary.battery?.batteryRetryHint(for: device) {
+                            Label(hint, systemImage: "info.circle")
+                        } else {
+                            Text("\(device.kind.title) · \(device.interfaces.count) 个 HID 接口")
+                        }
                     }
                 }.font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.85)
                 Divider()

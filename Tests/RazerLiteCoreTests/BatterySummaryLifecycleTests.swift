@@ -144,7 +144,9 @@ struct BatterySummaryLifecycleTests {
             await reader.finish(.init(deviceID: device.id, interfaceIDs: device.interfaces.map(\.id).sorted(), backend: .viperV4USB,
                 percent: cancelled ? 80 : nil, acquiredAt: Date(timeIntervalSince1970: 2000), source: .device,
                 issue: cancelled ? nil : .init(field: "battery", message: "模拟超时", kind: .timeout)))
-            await refresh.value
+            let attempt = await refresh.value
+            if cancelled { #expect(attempt == nil) }
+            else { #expect(attempt?.issue?.kind == .timeout) }
 
             #expect(manager.mouseReadouts[device.id]?.batteryPercent == nil)
             #expect(manager.mouseReadouts[device.id]?.dpi == old.dpi)
@@ -160,7 +162,7 @@ struct BatterySummaryLifecycleTests {
             await reader.waitForCall(2)
             await reader.finish(.init(deviceID: device.id, interfaceIDs: device.interfaces.map(\.id).sorted(), backend: .viperV4USB,
                 percent: 0, acquiredAt: Date(timeIntervalSince1970: 3000), source: .device, issue: nil))
-            await retry.value
+            #expect(await retry.value?.percent == 0)
             #expect(manager.batterySummary(for: device)?.percent == 0)
             #expect(manager.batterySummary(for: device)?.acquiredAt == Date(timeIntervalSince1970: 3000))
             #expect(manager.adapterAssessment(for: device).capability("battery")?.session.state == .succeeded)

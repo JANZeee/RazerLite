@@ -6,6 +6,8 @@ public enum SystemBatterySource: String, Codable, Sendable {
     case hidRegistry
     case macOSBluetoothSnapshot
 
+    public var cacheTitle: String { "\(title) · 系统缓存" }
+
     public var title: String {
         switch self {
         case .hidRegistry: "macOS HID 属性"
@@ -48,6 +50,11 @@ public struct SystemBatteryReading: Codable, Equatable, Sendable {
 
 public protocol SystemBatteryReadingService: Sendable {
     func read(_ device: DeviceInfo) async -> SystemBatteryReading
+}
+
+/// The returned reader belongs to a single user action, never the manager's long-lived state.
+protocol BatteryBatchReaderProviding: SystemBatteryReadingService {
+    func makeBatchReader() -> any SystemBatteryReadingService
 }
 
 enum SystemBatteryError: LocalizedError {
@@ -106,7 +113,17 @@ struct HIDSystemBatteryResolver: SystemBatteryTargetResolving {
     }
 }
 
-enum BluetoothBatterySnapshot {
+/// Discard the complete profiler document as soon as it has been parsed. Only the
+/// association key, IDs and charge of connected devices are needed for this action.
+struct BluetoothBatterySnapshot: Sendable {
+    private struct Entry: Sendable {
+        let vendor: Int?
+        let product: Int?
+        let percent: Int?
+    }
+    private var connected: [String: [Entry]] = [:]
+    let acquiredAt: Date
+
     static func address(_ raw: String) -> String? {
         let compact = raw.replacingOccurrences(of: ":", with: "").replacingOccurrences(of: "-", with: "").uppercased()
         guard compact.utf8.count == 12, compact.utf8.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) }) else { return nil }
@@ -114,34 +131,69 @@ enum BluetoothBatterySnapshot {
     }
 
     static func percent(_ data: Data, address target: String, vendorID: Int?, productID: Int?) throws -> Int {
-        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+        try Self(data).percent(address: target, vendorID: vendorID, productID: productID)
+    }
+
+    init(_ data: Data) throws {
+        acquiredAt = .now
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let sections = root["SPBluetoothDataType"] as? [[String: Any]],
               !sections.isEmpty else { throw SystemBatteryError.invalidSnapshot }
-        var matches: [[String: Any]] = []
+        func hex(_ value: Any?) -> Int? {
+            guard let value = value as? String, value.lowercased().hasPrefix("0x") else { return nil }
+            return Int(value.dropFirst(2), radix: 16)
+        }
+        func charge(_ value: Any?) -> Int? {
+            guard let raw = value as? String, raw.hasSuffix("%") else { return nil }
+            let digits = raw.dropLast()
+            guard !digits.isEmpty, digits.utf8.allSatisfy({ (48...57).contains($0) }),
+                  let value = Int(digits), (0...100).contains(value) else { return nil }
+            return value
+        }
         for section in sections {
             guard let value = section["device_connected"] else { continue }
             guard let devices = value as? [[String: [String: Any]]] else { throw SystemBatteryError.invalidSnapshot }
             for device in devices {
                 for fields in device.values {
-                    if let raw = fields["device_address"] as? String, address(raw) == target { matches.append(fields) }
+                    guard let raw = fields["device_address"] as? String, let key = Self.address(raw) else { continue }
+                    // Keep duplicate entries even when one lacks battery information.
+                    connected[key, default: []].append(.init(vendor: hex(fields["device_vendorID"]),
+                        product: hex(fields["device_productID"]), percent: charge(fields["device_batteryLevelMain"])))
                 }
             }
         }
-        guard !matches.isEmpty else { throw SystemBatteryError.disconnected }
+    }
+
+    func percent(address target: String, vendorID: Int?, productID: Int?) throws -> Int {
+        guard let matches = connected[target] else { throw SystemBatteryError.disconnected }
         guard matches.count == 1, let fields = matches.first else { throw SystemBatteryError.ambiguous }
-        func hex(_ value: Any?) -> Int? {
-            guard let value = value as? String, value.lowercased().hasPrefix("0x") else { return nil }
-            return Int(value.dropFirst(2), radix: 16)
-        }
-        guard let vendorID, let productID,
-              hex(fields["device_vendorID"]) == vendorID, hex(fields["device_productID"]) == productID else {
+        guard let vendorID, let productID, fields.vendor == vendorID, fields.product == productID else {
             throw SystemBatteryError.identityMismatch
         }
-        guard let raw = fields["device_batteryLevelMain"] as? String, raw.hasSuffix("%") else { throw SystemBatteryError.noBattery }
-        let digits = raw.dropLast()
-        guard !digits.isEmpty, digits.utf8.allSatisfy({ (48...57).contains($0) }),
-              let value = Int(digits), (0...100).contains(value) else { throw SystemBatteryError.noBattery }
+        guard let value = fields.percent else { throw SystemBatteryError.noBattery }
         return value
+    }
+}
+
+/// One lazy result, including errors. Cancellation reaches the actual process
+/// even while a second caller is awaiting the same snapshot.
+private actor BatteryBatchSnapshot {
+    private var request: Task<BluetoothBatterySnapshot, any Error>?
+
+    func load(using loader: any BluetoothSnapshotLoading) async throws -> BluetoothBatterySnapshot {
+        try Task.checkCancellation()
+        let task = request ?? Task {
+            try Task.checkCancellation()
+            let data = try await loader.load()
+            try Task.checkCancellation()
+            return try BluetoothBatterySnapshot(data)
+        }
+        request = task
+        return try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            task.cancel()
+        }
     }
 }
 
@@ -149,6 +201,7 @@ enum BluetoothBatterySnapshot {
 public struct SystemBatteryService: SystemBatteryReadingService {
     private let resolver: any SystemBatteryTargetResolving
     private let loader: any BluetoothSnapshotLoading
+    private var batchSnapshot: BatteryBatchSnapshot?
 
     public init() { resolver = HIDSystemBatteryResolver(); loader = SystemProfilerSnapshotLoader() }
     init(resolver: any SystemBatteryTargetResolving, loader: any BluetoothSnapshotLoading) {
@@ -165,6 +218,7 @@ public struct SystemBatteryService: SystemBatteryReadingService {
         var source: SystemBatterySource?
         var issue: String?
         var failureKind: ReadFailureKind?
+        var acquiredAt: Date?
         do {
             try Task.checkCancellation()
             let target = try resolver.resolve(device)
@@ -172,14 +226,21 @@ public struct SystemBatteryService: SystemBatteryReadingService {
                 value = percent; source = .hidRegistry
             } else {
                 guard let address = target.address else { throw SystemBatteryError.missingAddress }
-                let data = try await loader.load()
+                let snapshot: BluetoothBatterySnapshot
+                if let batchSnapshot {
+                    snapshot = try await batchSnapshot.load(using: loader)
+                } else {
+                    snapshot = try BluetoothBatterySnapshot(await loader.load())
+                }
                 try Task.checkCancellation()
-                value = try BluetoothBatterySnapshot.percent(data, address: address, vendorID: device.vendorID, productID: device.productID)
+                value = try snapshot.percent(address: address, vendorID: device.vendorID, productID: device.productID)
                 // A disconnected/replaced interface must not receive an earlier OS snapshot.
                 let current = try resolver.resolve(device)
                 guard current.address == address else { throw SystemBatteryError.deviceChanged }
                 source = .macOSBluetoothSnapshot
+                acquiredAt = snapshot.acquiredAt
             }
+            try Task.checkCancellation()
         } catch {
             value = nil
             source = nil
@@ -187,6 +248,14 @@ public struct SystemBatteryService: SystemBatteryReadingService {
             failureKind = Self.failureKind(for: error)
         }
         return SystemBatteryReading(deviceID: device.id, interfaceIDs: device.interfaces.map(\.id).sorted(),
-                                    acquiredAt: Date(), percent: value, source: source, issue: issue, failureKind: failureKind)
+                                    acquiredAt: acquiredAt ?? .now, percent: value, source: source, issue: issue, failureKind: failureKind)
+    }
+}
+
+extension SystemBatteryService: BatteryBatchReaderProviding {
+    func makeBatchReader() -> any SystemBatteryReadingService {
+        var scoped = self
+        scoped.batchSnapshot = BatteryBatchSnapshot()
+        return scoped
     }
 }

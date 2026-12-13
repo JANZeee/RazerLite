@@ -15,6 +15,9 @@ public final class DeviceManager: ObservableObject {
     public let batteryObservations = PassthroughSubject<BatteryObservation, Never>()
     @Published public private(set) var batteryReadouts: [String: BatteryReading] = [:]
     @Published public private(set) var readingBatteryIDs: Set<String> = []
+    @Published public private(set) var batteryBatchProgress: BatteryBatchProgress?
+    @Published public private(set) var lastBatteryBatch: BatteryBatchResult?
+    private var discoveryRevision = UUID()
     private let batteryReader: any BatteryReadingService
     @Published public private(set) var devices: [DeviceInfo] = []
     @Published public private(set) var logs: [DiagnosticLog] = []
@@ -133,6 +136,10 @@ public final class DeviceManager: ObservableObject {
         let start = ContinuousClock.now
         discovery.onChange = { [weak self] interfaces, reason in
             guard let self else { return }
+            if self.interfaces != interfaces {
+                self.discoveryRevision = UUID()
+                self.lastBatteryBatch = nil
+            }
             self.interfaces = interfaces
             self.devices = DeviceInfo.group(interfaces)
             self.invalidateDisconnectedReads()
@@ -159,6 +166,8 @@ public final class DeviceManager: ObservableObject {
         discovery.onError = nil
         isMonitoring = false
         isSuspended = false
+        discoveryRevision = UUID()
+        lastBatteryBatch = nil
         operations.invalidateSessions()
         cancelledReadFields.removeAll()
         lastSuccessfulReadings.removeAll()
@@ -194,25 +203,54 @@ public final class DeviceManager: ObservableObject {
 
     /// No startup, refresh or hotplug path calls this method. Only an explicit user action does.
     public func readMouseState(for deviceID: String) async {
+        await readMouse(for: deviceID, dpiOnly: false)
+    }
+
+    /// Performance page reads do not require a working battery endpoint or refresh its timestamp.
+    public func readMouseDPI(for deviceID: String) async {
+        await readMouse(for: deviceID, dpiOnly: true)
+    }
+
+    private func readMouse(for deviceID: String, dpiOnly: Bool) async {
+        let query: (DeviceInfo) async -> MouseTelemetry
+        if dpiOnly {
+            guard let reader = mouseReader as? any MouseDPIReading else { return }
+            query = reader.readDPI
+        } else {
+            query = mouseReader.read
+        }
         guard let device = devices.first(where: { $0.id == deviceID }),
               let interface = ViperV4Adapter.controlInterface(in: device),
-              let ticket = beginRead(.mouse, for: deviceID) else { return }
+              let ticket = beginRead(dpiOnly ? .mouseDPI : .mouse, for: deviceID) else { return }
         defer { finishOperation(ticket) }
-        batteryReadouts.removeValue(forKey: deviceID)
+        if dpiOnly { retainMouseBattery(for: device, interface: interface) }
+        else { batteryReadouts.removeValue(forKey: deviceID) }
         mouseReadouts.removeValue(forKey: deviceID)
         mouseReadingInterfaces.removeValue(forKey: deviceID)
         hasRequestedQueries = true
-        record("手动读取 \(device.product) 的电量与 DPI；不发送设置命令。")
-        let result = await performRead(ticket) { await self.mouseReader.read(device) }
+        record(dpiOnly ? "读取 \(device.product) 的 DPI 档位。" : "手动读取 \(device.product) 的电量与 DPI。")
+        let result = await performRead(ticket) { await query(device) }
         guard !Task.isCancelled, operations.isCurrent(ticket) else { return }
         guard let current = devices.first(where: { $0.id == deviceID }),
               let currentInterface = ViperV4Adapter.controlInterface(in: current),
-              ViperV4Adapter.isSameInterface(currentInterface, expected: interface),
-              result.deviceID == deviceID, result.interfaceID == interface.id else { return }
+              ViperV4Adapter.isSameInterface(currentInterface, expected: interface) else { return }
+        let matches = result.deviceID == deviceID && result.interfaceID == interface.id
+        guard matches, !dpiOnly || (result.batteryPercent == nil && result.issues.allSatisfy { $0.field == "dpi" }
+            && (result.dpi != nil) == result.issues.isEmpty) else {
+            let issue = MouseReadIssue(field: dpiOnly ? "dpi" : "interface",
+                message: "本次鼠标响应与设备或请求不符，已丢弃。", kind: .protocolMismatch)
+            mouseReadouts[deviceID] = MouseTelemetry(deviceID: deviceID, interfaceID: interface.id,
+                readAt: .now, batteryPercent: nil, dpi: nil, issues: [issue])
+            mouseReadingInterfaces[deviceID] = currentInterface
+            record(issue.message, isError: true, presentError: false)
+            return
+        }
         mouseReadouts[deviceID] = result
         mouseReadingInterfaces[deviceID] = currentInterface
-        publishBattery(device, ticket: ticket, percent: result.batteryPercent, at: result.readAt, source: .device,
-            issue: result.issues.first { $0.field == "battery" || $0.field == "interface" })
+        if !dpiOnly {
+            publishBattery(device, ticket: ticket, percent: result.batteryPercent, at: result.readAt, source: .device,
+                issue: result.issues.first { $0.field == "battery" || $0.field == "interface" })
+        }
         rememberSuccessfulReadings(for: device, fields: ticket.operation.fields)
         if result.issues.isEmpty {
             record("\(device.product) 状态读取完成。")
@@ -316,7 +354,7 @@ public final class DeviceManager: ObservableObject {
               KeyboardPowerReadService.canRead(device) else { return }
         for field in [KeyboardPowerField.battery, .charging] {
             guard await waitUntilAvailable(for: deviceID),
-                  operations.generation(for: deviceID) == generation else { return }
+                  devices.contains(device), operations.generation(for: deviceID) == generation else { return }
             if onlyMissing {
                 switch field {
                 case .battery where batteryReadouts[deviceID] != nil || keyboardBatteryReadouts[deviceID] != nil: continue
@@ -419,6 +457,8 @@ public final class DeviceManager: ObservableObject {
     public func suspend() {
         guard isMonitoring else { return }
         isSuspended = true
+        discoveryRevision = UUID()
+        lastBatteryBatch = nil
         operations.invalidateSessions()
         cancelledReadFields.removeAll()
         lastSuccessfulReadings.removeAll()
@@ -1005,6 +1045,58 @@ public final class DeviceManager: ObservableObject {
         dpiResultInterfaces = dpiResultInterfaces.filter { dpiWriteResults[$0.key] != nil }
     }
 
+    /// Passive capture. No transport, system snapshot or timer is started by rendering this plan.
+    public var batteryBatchPlan: BatteryBatchPlan {
+        let entries: [BatteryBatchPlan.Entry] = physicalDevices.compactMap { device in
+            guard let target = batteryTarget(for: device),
+                  BatteryBatchRoute.allows(device, backend: target.backend) else { return nil }
+            return .init(device: device, target: target, revision: isDeviceBusy(device.id) ? nil : operations.revision(for: device.id))
+        }
+        // Do the short USB queries first. The OS fallback is loaded lazily, at most once.
+        return BatteryBatchPlan(entries: entries.filter { $0.target.backend != .macOSBluetoothBattery }
+            + entries.filter { $0.target.backend == .macOSBluetoothBattery })
+    }
+
+    /// Launch only on an explicit click. The batch never waits for a pending edit or
+    /// re-enumerates to find new candidates, and does not hold any device open between reads.
+    @discardableResult public func refreshBatteries(_ plan: BatteryBatchPlan) async -> BatteryBatchResult? {
+        guard isMonitoring, !isSuspended, !Task.isCancelled, batteryBatchProgress == nil,
+              plan.readyCount > 0 else { return nil }
+        var result = BatteryBatchResult()
+        lastBatteryBatch = nil
+        batteryBatchProgress = .init(completed: 0, total: plan.count)
+        defer { batteryBatchProgress = nil }
+        var bluetooth: (any SystemBatteryReadingService)?
+        let startRevision = discoveryRevision
+        var completed: [String: BatteryReading] = [:]
+        for entry in plan.entries {
+            guard !Task.isCancelled, isMonitoring, !isSuspended else { return nil }
+            let device = entry.device
+            if let revision = entry.revision, operations.revision(for: device.id) == revision,
+               devices.contains(device), batteryTarget(for: device) == entry.target, !isDeviceBusy(device.id) {
+                if entry.target.backend == .macOSBluetoothBattery, bluetooth == nil {
+                    bluetooth = (systemBatteryReader as? any BatteryBatchReaderProviding)?.makeBatchReader() ?? systemBatteryReader
+                }
+                if let reading = await readBattery(for: device, target: entry.target, origin: .manual,
+                                                   systemReader: bluetooth ?? systemBatteryReader) {
+                    completed[device.id] = reading
+                    if reading.isValid { result.updated += 1 } else { result.failed += 1 }
+                } else { result.skipped += 1 }
+            } else { result.skipped += 1 }
+            batteryBatchProgress = .init(completed: result.total, total: plan.count)
+        }
+        guard !Task.isCancelled, isMonitoring, !isSuspended else { return nil }
+        // A newer individual read can replace an early result while another device is still pending.
+        if startRevision == discoveryRevision, completed.allSatisfy({ batteryReadouts[$0.key] == $0.value }),
+           plan.entries.allSatisfy({
+            devices.contains($0.device) && batteryTarget(for: $0.device) == $0.target
+        }) {
+            lastBatteryBatch = result
+        }
+        record("批量刷新电量 · " + result.summary)
+        return result
+    }
+
     public var batteryTargets: [BatteryRefreshTarget] {
         devices.compactMap { batteryTarget(for: $0) }
     }
@@ -1067,7 +1159,7 @@ public final class DeviceManager: ObservableObject {
         guard assessment.capability("battery")?.session.state == .succeeded else { return nil }
         if let reading = batteryReadouts[device.id] {
             guard reading.isValid, let percent = reading.percent else { return nil }
-            return .init(percent: percent, source: isSimulation ? "模拟服务 · 非硬件证据" : reading.source.title, acquiredAt: reading.acquiredAt)
+            return .init(percent: percent, source: isSimulation ? "模拟服务 · 非硬件证据" : reading.sourceTitle, acquiredAt: reading.acquiredAt)
         }
         guard let summary = MenuBatterySummary.choose(mouse: mouseReadouts[device.id], system: systemBatteryReadings[device.id],
                                                        keyboard: keyboardBatteryReadouts[device.id]) else { return nil }
@@ -1085,6 +1177,11 @@ public final class DeviceManager: ObservableObject {
     /// the displayed device without invalidating the controller's generation.
     @discardableResult public func readBattery(for device: DeviceInfo, target: BatteryRefreshTarget,
                                                origin: BatteryReadingOrigin = .manual) async -> BatteryReading? {
+        await readBattery(for: device, target: target, origin: origin, systemReader: systemBatteryReader)
+    }
+
+    private func readBattery(for device: DeviceInfo, target: BatteryRefreshTarget, origin: BatteryReadingOrigin,
+                             systemReader: any SystemBatteryReadingService) async -> BatteryReading? {
         let deviceID = device.id
         guard devices.contains(device), batteryTarget(for: device) == target,
               origin == .manual || BatteryRefreshEligibility.allows(target.backend, simulation: isSimulation),
@@ -1094,9 +1191,15 @@ public final class DeviceManager: ObservableObject {
         // This request supersedes every current battery source. Successful
         // samples remain in history; unrelated DPI/charging data stays intact.
         if let previous = mouseReadouts[deviceID] {
-            mouseReadouts[deviceID] = .init(deviceID: previous.deviceID, interfaceID: previous.interfaceID,
-                readAt: previous.readAt, batteryPercent: nil, dpi: previous.dpi,
-                issues: previous.issues.filter { $0.field != "battery" })
+            let remaining = previous.issues.filter { $0.field != "battery" && $0.field != "interface" }
+            if previous.dpi == nil, remaining.isEmpty {
+                // A failed open or first battery GET prevented the combined reader from asking for DPI.
+                mouseReadouts.removeValue(forKey: deviceID)
+                mouseReadingInterfaces.removeValue(forKey: deviceID)
+            } else {
+                mouseReadouts[deviceID] = .init(deviceID: previous.deviceID, interfaceID: previous.interfaceID,
+                    readAt: previous.readAt, batteryPercent: nil, dpi: previous.dpi, issues: remaining)
+            }
         }
         keyboardBatteryReadouts.removeValue(forKey: deviceID)
         if keyboardChargingReadouts[deviceID] == nil { keyboardReadingInterfaces.removeValue(forKey: deviceID) }
@@ -1115,16 +1218,17 @@ public final class DeviceManager: ObservableObject {
                     issue: !value.matches(device, field: .battery) ? .init(field: "battery", message: "电量响应身份不匹配", kind: .protocolMismatch)
                         : value.issue ?? (value.hasValue ? nil : .init(field: "battery", message: "没有有效电量", kind: .invalidData)))
             case .macOSBluetoothBattery:
-                let value = await self.systemBatteryReader.read(device)
+                let value = await systemReader.read(device)
                 return .init(deviceID: value.deviceID, interfaceIDs: value.interfaceIDs, backend: target.backend,
                     percent: value.source != nil ? value.percent : nil, acquiredAt: value.acquiredAt, source: .systemCache,
                     issue: value.issue.map { .init(field: "battery", message: $0, kind: value.failureKind) }
-                        ?? value.failureKind.map { .init(field: "battery", message: $0.title, kind: $0) })
+                        ?? value.failureKind.map { .init(field: "battery", message: $0.title, kind: $0) },
+                    systemSource: value.source)
             }
         }
         guard !Task.isCancelled, operations.isCurrent(ticket), let current = devices.first(where: { $0.id == deviceID }) else { return nil }
         let reading: BatteryReading
-        if result.matches(current), result.backend == target.backend {
+        if current == device, result.matches(current), result.backend == target.backend {
             reading = result
         } else {
             // The control session can survive a change to another HID interface.
@@ -1155,6 +1259,7 @@ public final class DeviceManager: ObservableObject {
               liveBrightnessControllers[deviceID]?.controller.hasWork != true,
               pendingDPIChanges[deviceID] == nil, pendingPollingChanges[deviceID] == nil, pendingBrightnessChanges[deviceID] == nil,
               let ticket = operations.begin(operation, for: deviceID) else { return nil }
+        if operation.fields.contains("battery"), lastBatteryBatch != nil { lastBatteryBatch = nil }
         cancelledReadFields[deviceID]?.subtract(operation.fields)
         syncOperationActivity()
         return ticket
@@ -1186,7 +1291,7 @@ public final class DeviceManager: ObservableObject {
             Set(devices.filter { operations.activeOperation(for: $0.id) == operation }.map(\.id))
         }
         readingBatteryIDs = ids(.battery)
-        readingDeviceIDs = ids(.mouse)
+        readingDeviceIDs = ids(.mouse).union(ids(.mouseDPI))
         readingKeyboardBrightnessIDs = ids(.keyboardBrightness)
         brightnessWriteBusyIDs = ids(.brightnessPrepare).union(ids(.brightnessApply))
         readingPollingDeviceIDs = ids(.polling)

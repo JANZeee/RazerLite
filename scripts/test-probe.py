@@ -19,8 +19,12 @@ def is_razer(item):
 
 help_result = run("--help")
 assert help_result.returncode == 0 and all(option in help_result.stdout for option in (
-    "--read-battery", "--read-keyboard-brightness", "--read-huntsman-brightness")), "Rebuild the probe first"
+    "--read-battery", "--read-batteries", "--read-keyboard-brightness", "--read-huntsman-brightness")), "Rebuild the probe first"
 cases = [
+    (["--read-batteries", "--watch", "1"], "读取选项与 --watch 不能组合", False),
+    (["--read-batteries", "--all"], "不能与 --device-id 或 --all", False),
+    (["--read-batteries", "--device-id", "missing"], "不能与 --device-id 或 --all", False),
+    (["--read-batteries", "--read-battery"], "一次选择一个读取后端", False),
     (["--include-inputs", "--all"], "不能组合", False),
     (["--include-inputs", "--read-system-battery", "--device-id", "razerlite-test-nonexistent-device"], "未找到唯一", True),
     (["--read-keyboard-brightness", "--read-mouse"], "一次选择一个读取后端", False),

@@ -144,7 +144,7 @@ struct ReclusaBasicsIntegrationTests {
         #expect(await session.services.operations == calls)
         #expect(session.manager.pendingPollingChanges[id] == nil && session.manager.liveBrightnessTargets[id] == nil)
         await session.finishReads()
-        await reading.value
+        #expect(await reading.value?.percent == 78)
         #expect(session.manager.batteryReadouts[id]?.percent == 78 && !session.manager.isDeviceBusy(id))
     }
 

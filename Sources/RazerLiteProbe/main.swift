@@ -7,7 +7,7 @@ struct RazerLiteProbe {
     static func main() {
         let args = Array(CommandLine.arguments.dropFirst())
         if args.contains("--help") {
-            print("razerlite-probe [--include-inputs | --all] [--watch SECONDS] [READ_OPTION] [--device-id ID]\n默认仅枚举雷蛇 HID 属性。--include-inputs 加入其他品牌外接键鼠，--all 显示所有 HID。\nREAD_OPTION 一次只选一个：\n--read-battery 独立读取 Viper V4 Pro 电量，不查询 DPI、充电或修改设置。\n--read-mouse 显式发送 Viper V4 Pro 电量与 DPI 查询，无设置命令。\n--read-polling-rate 仅读取已适配 Viper / Reclusa USB 回报率配置，不设置频率，也不是实测输入频率。\n--read-charging 独立读取 Viper V4 Pro 充电标志，不修改设置。\n--read-system-battery 按需读取一台匹配的蓝牙设备的 macOS 电量，不发送 Feature Report。\n--read-keyboard-battery 读取 1532:02D2 / 02F5 键盘电量；具体型号验证边界见适配清单。\n--read-keyboard-charging 独立试读同一键盘的充电标志，不切换模式或设置设备。\n--read-keyboard-brightness 试读 Reclusa Mini 65% 1532:02F5 USB 的灯区与配置槽 1 亮度；不改变灯光或配置槽。\n--read-huntsman-brightness 仅手动试读 Huntsman Signature Edition 1532:02D8 USB 的灯区与配置槽 1 亮度，需接口和报文布局匹配。\n--watch 向 stderr 输出插拔事件，结束时 stdout 输出 JSON；不能与读取选项组合。")
+            print("razerlite-probe [--include-inputs | --all] [--watch SECONDS] [READ_OPTION] [--device-id ID]\n默认仅枚举雷蛇 HID 属性。--include-inputs 加入其他品牌外接键鼠，--all 显示所有 HID。\nREAD_OPTION 一次只选一个：\n--read-batteries 按当前发现范围一次刷新已核验的 Viper、Reclusa 与可用的系统蓝牙电量，不与 --all、--device-id 或其他读取组合。\n--read-battery 独立读取 Viper V4 Pro 电量，不查询 DPI、充电或修改设置。\n--read-mouse 显式发送 Viper V4 Pro 电量与 DPI 查询，无设置命令。\n--read-polling-rate 仅读取已适配 Viper / Reclusa USB 回报率配置，不设置频率，也不是实测输入频率。\n--read-charging 独立读取 Viper V4 Pro 充电标志，不修改设置。\n--read-system-battery 按需读取一台匹配的蓝牙设备的 macOS 电量，不发送 Feature Report。\n--read-keyboard-battery 读取 1532:02D2 / 02F5 键盘电量；具体型号验证边界见适配清单。\n--read-keyboard-charging 独立试读同一键盘的充电标志，不切换模式或设置设备。\n--read-keyboard-brightness 试读 Reclusa Mini 65% 1532:02F5 USB 的灯区与配置槽 1 亮度；不改变灯光或配置槽。\n--read-huntsman-brightness 仅手动试读 Huntsman Signature Edition 1532:02D8 USB 的灯区与配置槽 1 亮度，需接口和报文布局匹配。\n--watch 向 stderr 输出插拔事件，结束时 stdout 输出 JSON；不能与读取选项组合。")
             return
         }
         var duration = 0.0
@@ -15,6 +15,7 @@ struct RazerLiteProbe {
         var includeInputs = false
         var readMouse = false
         var readBattery = false
+        var readBatteries = false
         var readSystemBattery = false
         var readPolling = false
         var readCharging = false
@@ -30,6 +31,7 @@ struct RazerLiteProbe {
             case "--include-inputs": includeInputs = true
             case "--read-mouse": readMouse = true
             case "--read-battery": readBattery = true
+            case "--read-batteries": readBatteries = true
             case "--read-system-battery": readSystemBattery = true
             case "--read-polling-rate": readPolling = true
             case "--read-charging": readCharging = true
@@ -50,12 +52,17 @@ struct RazerLiteProbe {
             }
             index += 1
         }
-        let readCount = [readMouse, readBattery, readSystemBattery, readPolling, readCharging,
+        let readCount = [readMouse, readBattery, readBatteries, readSystemBattery, readPolling, readCharging,
                          readKeyboardBattery, readKeyboardCharging, readKeyboardBrightness, readHuntsmanBrightness]
             .filter { $0 }.count
         if readCount > 1 { fail("请一次选择一个读取后端。") }
         if readCount > 0 && duration > 0 { fail("读取选项与 --watch 不能组合；读取为单次显式操作。") }
         if selectedID != nil && readCount == 0 { fail("--device-id 仅用于读取选项。") }
+        if readBatteries {
+            guard selectedID == nil, !all else { fail("--read-batteries 不能与 --device-id 或 --all 组合。") }
+            readBatteryBatch(includeInputs: includeInputs)
+            return
+        }
         let started = ContinuousClock.now
         var records: [HIDInterface] = []
         if all && includeInputs { fail("--include-inputs 与 --all 不能组合。") }
@@ -254,6 +261,33 @@ struct RazerLiteProbe {
             FileHandle.standardOutput.write(Data("\n".utf8))
         } catch { fail("诊断编码失败：\(error.localizedDescription)") }
         if queryFailed { discovery.stop(); exit(1) }
+    }
+
+    @MainActor
+    private static func readBatteryBatch(includeInputs: Bool) {
+        let manager = DeviceManager(discovery: HIDDiscovery(scope: includeInputs ? .includingExternalInputs : .razer))
+        manager.start()
+        defer { manager.stop() }
+        let plan = manager.batteryBatchPlan
+        guard plan.readyCount > 0 else { fail("当前没有可批量刷新电量的设备。") }
+        stderr("手动刷新电量 · " + plan.names.joined(separator: "、"))
+        var result: BatteryBatchResult?
+        Task { @MainActor in
+            result = await manager.refreshBatteries(plan)
+            CFRunLoopStop(CFRunLoopGetMain())
+        }
+        CFRunLoopRun()
+        guard let result else { fail("批量读取已取消。") }
+        manager.refresh()
+        stderr(result.summary)
+        do {
+            FileHandle.standardOutput.write(try manager.snapshotData())
+            FileHandle.standardOutput.write(Data("\n".utf8))
+        } catch { fail("诊断编码失败，" + error.localizedDescription) }
+        guard result.updated == plan.count, manager.batteryReadouts.count == plan.count else {
+            manager.stop()
+            fail("部分设备未返回有效电量或连接已变化，详见诊断。")
+        }
     }
 
     @MainActor

@@ -8,8 +8,13 @@ private final class SimulatedFeatureTransport: HIDFeatureTransport {
     var receiveCount = 0
     var closed = false
     var audit: TransportAudit?
-    func send(_ bytes: [UInt8], reportID: Int) throws { sent.append(bytes); audit?.sent(bytes[7]) }
+    func send(_ bytes: [UInt8], reportID: Int) throws {
+        #expect(reportID == 0)
+        sent.append(bytes)
+        audit?.sent(bytes)
+    }
     func receive(reportID: Int, length: Int) throws -> [UInt8] {
+        #expect(reportID == 0 && length == 90)
         receiveCount += 1
         guard !replies.isEmpty else { throw MouseQueryError.io(operation: "模拟断连", code: -1) }
         return replies.removeFirst()
@@ -19,11 +24,14 @@ private final class SimulatedFeatureTransport: HIDFeatureTransport {
 
 private final class TransportAudit: @unchecked Sendable {
     private let lock = NSLock()
-    private var commands: [UInt8] = []
+    private var frames: [[UInt8]] = []
     private var closes = 0
-    func sent(_ command: UInt8) { lock.lock(); defer { lock.unlock() }; commands.append(command) }
+    func sent(_ frame: [UInt8]) { lock.lock(); defer { lock.unlock() }; frames.append(frame) }
     func closed() { lock.lock(); defer { lock.unlock() }; closes += 1 }
-    func snapshot() -> ([UInt8], Int) { lock.lock(); defer { lock.unlock() }; return (commands, closes) }
+    func snapshot() -> (frames: [[UInt8]], closes: Int) {
+        lock.lock(); defer { lock.unlock() }
+        return (frames, closes)
+    }
 }
 
 struct MouseReadServiceTests {
@@ -95,8 +103,72 @@ struct MouseReadServiceTests {
         let results = await [first, second]
         #expect(results.allSatisfy { $0.isComplete })
         #expect(results.allSatisfy { $0.batteryPercent == 60 && $0.dpi?.current.x == 1600 })
-        #expect(audit.snapshot().0 == [0x80, 0x86, 0x80, 0x86])
-        #expect(audit.snapshot().1 == 2)
+        #expect(audit.snapshot().frames.map { $0[7] } == [0x80, 0x86, 0x80, 0x86])
+        #expect(audit.snapshot().closes == 2)
+    }
+
+    private func dpiReader(replies: [[UInt8]], audit: TransportAudit) -> any MouseDPIReading {
+        MouseReadService { _ in
+            let transport = SimulatedFeatureTransport()
+            transport.audit = audit
+            transport.replies = replies
+            return transport
+        }
+    }
+
+    @Test func standaloneDPIReadsOnlyStagesEvenAfterBusy() async {
+        let fixtures = ViperReadProtocolTests()
+        let device = DeviceInfo.group([controlInterface()])[0]
+        let audit = TransportAudit()
+        let reader = dpiReader(replies: [
+            fixtures.response(.dpiStages, payload: [], status: 1),
+            fixtures.response(.dpiStages, payload: fixtures.dpiPayload())
+        ], audit: audit)
+        let result = await reader.readDPI(device)
+        #expect(result.deviceID == device.id && result.interfaceID == 3)
+        #expect(result.dpi?.activeStage == 2 && result.dpi?.current.x == 1600 && result.dpi?.current.y == 1200)
+        #expect(result.batteryPercent == nil && result.issues.isEmpty && !result.isComplete)
+        var expected = [UInt8](repeating: 0, count: 90)
+        expected.replaceSubrange(0..<8, with: [0, 0x1F, 0, 0, 0, 80, 4, 0x86])
+        expected[88] = 0xD2
+        #expect(audit.snapshot().frames == [expected])
+        #expect(audit.snapshot().closes == 1)
+    }
+
+    @Test func standaloneDPIReportsOnlyDPIFailuresAndNeverFallsBack() async {
+        let fixtures = ViperReadProtocolTests()
+        let device = DeviceInfo.group([controlInterface()])[0]
+        let cases: [([UInt8], ReadFailureKind)] = [
+            (fixtures.response(.battery, payload: [0, 153]), .protocolMismatch),
+            (fixtures.response(.dpiStages, payload: [0, 3, 2]), .invalidData),
+            (fixtures.response(.dpiStages, payload: [], status: 4), .timeout)
+        ]
+        for (reply, kind) in cases {
+            let audit = TransportAudit()
+            let result = await dpiReader(replies: [reply], audit: audit).readDPI(device)
+            #expect(result.batteryPercent == nil && result.dpi == nil)
+            #expect(result.issues.count == 1 && result.issues.first?.field == "dpi")
+            #expect(result.issues.first?.kind == kind)
+            #expect(audit.snapshot().frames == [ViperV4ReadProtocol.request(.dpiStages)])
+            #expect(audit.snapshot().closes == 1)
+        }
+        let denied = MouseReadService { _ in throw MouseQueryError.deviceChanged }
+        let result = await denied.readDPI(device)
+        #expect(result.batteryPercent == nil && result.dpi == nil)
+        #expect(result.issues.first?.field == "dpi" && result.issues.first?.kind == .disconnected)
+    }
+
+    @Test func standaloneDPIRejectsWrongOrAmbiguousInterfacesBeforeOpening() async {
+        let reader = MouseReadService { _ in
+            Issue.record("Unexpected transport open for an ineligible DPI read")
+            throw MouseQueryError.deviceChanged
+        }
+        for interfaces in [[controlInterface(pid: 0x00E5)], [controlInterface(pid: 0x00E7)],
+                           [controlInterface(page: 1)], [controlInterface(), controlInterface(id: 4)]] {
+            let result = await reader.readDPI(DeviceInfo.group(interfaces)[0])
+            #expect(result.interfaceID == nil && result.dpi == nil && result.batteryPercent == nil)
+            #expect(result.issues.first?.field == "dpi" && result.issues.first?.kind == .unavailable)
+        }
     }
 
     @Test func validatedPartialValueSurvivesLaterFailureAndHandleCloses() async {
@@ -112,6 +184,6 @@ struct MouseReadServiceTests {
         #expect(result.dpi == nil)
         #expect(result.issues.first?.field == "dpi")
         #expect(!result.isComplete)
-        #expect(audit.snapshot().1 == 1)
+        #expect(audit.snapshot().closes == 1)
     }
 }

@@ -19,25 +19,33 @@ struct DeviceDetailView: View {
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
+        // Bind each click to the session that presented the controls.
+        let target = manager.batteryTarget(for: device)
         ScrollView {
             DevicePageContent(device: device, logs: manager.logs, state: state,
                               telemetry: manager.mouseReadouts[device.id],
                               isReading: manager.readingDeviceIDs.contains(device.id),
-                              onRead: { Task { await manager.readMouseState(for: device.id) } },
+                              onRead: { request(target) { await manager.readMouseState(for: device.id) } },
                               systemBattery: manager.systemBatteryReadings[device.id],
-                              isReadingSystemBattery: manager.readingSystemBatteryIDs.contains(device.id),
-                              onReadSystemBattery: { Task { await manager.readSystemBattery(for: device.id) } },
                               polling: manager.pollingReadouts[device.id],
                               isReadingPolling: manager.readingPollingDeviceIDs.contains(device.id),
-                              onReadPolling: { Task { await manager.readPollingRate(for: device.id) } },
+                              onReadPolling: { request(target) { await manager.readPollingRate(for: device.id) } },
                               charging: manager.chargingReadouts[device.id],
                               isReadingCharging: manager.readingChargingDeviceIDs.contains(device.id),
-                              onReadCharging: { Task { await manager.readChargingState(for: device.id) } },
+                              onReadCharging: { request(target) { await manager.readChargingState(for: device.id) } },
                               dpiManager: manager, profiles: profiles, onOpenProfileLibrary: { workspace.section = .profiles })
                 .padding(28).frame(maxWidth: 1060).frame(maxWidth: .infinity)
         }.background(RazerTheme(scheme: scheme).canvas)
         .onAppear { consumeNavigationRequest() }
         .onChange(of: workspace.navigationRequest?.id) { _ in consumeNavigationRequest() }
+    }
+
+    private func request(_ target: BatteryRefreshTarget?, _ action: @escaping @MainActor () async -> Void) {
+        Task {
+            guard let target, manager.devices.contains(device), manager.batteryTarget(for: device) == target,
+                  !manager.isDeviceBusy(device.id) else { return }
+            await action()
+        }
     }
 
     private func consumeNavigationRequest() {
@@ -58,8 +66,6 @@ struct DevicePageContent: View {
     var isReading = false
     var onRead: () -> Void = {}
     var systemBattery: SystemBatteryReading? = nil
-    var isReadingSystemBattery = false
-    var onReadSystemBattery: () -> Void = {}
     var polling: MousePollingReading? = nil
     var isReadingPolling = false
     var onReadPolling: () -> Void = {}
@@ -74,11 +80,7 @@ struct DevicePageContent: View {
     private var summary: DeviceReadSummary {
         if let dpiManager { return dpiManager.readSummary(for: device.id) }
         return DeviceReadSummary.assess(mouse: telemetry, systemBattery: systemBattery, polling: polling, charging: charging,
-                                 keyboardBattery: dpiManager?.keyboardBatteryReadouts[device.id],
-                                 keyboardCharging: dpiManager?.keyboardChargingReadouts[device.id],
-                                 isReading: isReading || isReadingSystemBattery || isReadingPolling || isReadingCharging
-                                    || dpiManager?.readingKeyboardPowerIDs.contains(device.id) == true,
-                                 isSuspended: (dpiManager?.isSuspended == true || dpiManager?.drainingOperationIDs.contains(device.id) == true || dpiManager?.readingBatteryIDs.contains(device.id) == true))
+                                        isReading: isReading || isReadingPolling || isReadingCharging)
     }
 
     private var visibleMouseIssues: [MouseReadIssue] {
@@ -104,6 +106,11 @@ struct DevicePageContent: View {
     }
 
     var body: some View {
+        let target = dpiManager?.batteryTarget(for: device)
+        let assessment = dpiManager?.adapterAssessment(for: device)
+            ?? AdapterCatalog.assess(device, telemetry: telemetry, systemBattery: systemBattery, polling: polling,
+                                     charging: charging, activity: .init(reading: isReading ? ["battery", "dpi", "stages"] : []))
+        let battery = assessment.capability("battery")
         VStack(alignment: .leading, spacing: 18) {
             HStack(spacing: 8) {
                 Text("设备").foregroundStyle(.secondary)
@@ -117,32 +124,48 @@ struct DevicePageContent: View {
                            dot: true)
                     .help(summary.state.detail).accessibilityHint(summary.state.detail)
                     .fixedSize(horizontal: true, vertical: false)
-                if let dpiManager, !showsKeyboardPower, !DeviceReadRegistry.backends(for: device).isEmpty, !SystemBatteryService.canRead(device) {
-                    Button { Task { await dpiManager.readBattery(for: device.id) } } label: {
-                        Label("读取电量", systemImage: "battery.100")
+                if let dpiManager, !showsKeyboardPower, battery?.routeAvailable == true {
+                    let system = SystemBatteryService.canRead(device)
+                    let pending = battery?.session.state == .reading
+                    let trial = target?.backend == .blackWidowLowProfileUSB
+                    let title = system ? "读取系统电量" : trial ? "试读电量" : "读取电量"
+                    Button {
+                        Task {
+                            guard let target, dpiManager.devices.contains(device),
+                                  dpiManager.batteryTarget(for: device) == target else { return }
+                            await dpiManager.readBattery(for: device, target: target)
+                        }
+                    } label: {
+                        if let percent = batterySummary?.percent, selectedPage != .overview {
+                            Label("\(percent)%", systemImage: batterySymbol(percent)).monospacedDigit()
+                                .accessibilityLabel("\(title)，当前 \(percent)%")
+                        } else {
+                            Label(pending && !isReading ? "正在读取…" : title, systemImage: "battery.100")
+                        }
                     }
-                    .accessibilityLabel("读取电量").help("只读取电量，不查询 DPI；读数不表示持续在线")
-                    .disabled(dpiManager.isSuspended || dpiManager.isDeviceBusy(device.id))
+                    .disabled(target == nil || dpiManager.isDeviceBusy(device.id))
+                    .help(system ? "读取 macOS 缓存的电量，设备采样时间未知" : "单独读取电量，保留其他读数")
                 }
                 if MouseReadService.canRead(device) {
-                    Button(action: onRead) {
-                        Label(isReading ? "正在读取…" : "读取状态", systemImage: "arrow.down.circle")
+                    let dpiOnly = selectedPage == .controls
+                    Button {
+                        if dpiOnly, let dpiManager, let target {
+                            Task {
+                                guard dpiManager.devices.contains(device), dpiManager.batteryTarget(for: device) == target else { return }
+                                await dpiManager.readMouseDPI(for: device.id)
+                            }
+                        } else { onRead() }
+                    } label: {
+                        Label(isReading ? "正在读取…" : dpiOnly ? "刷新 DPI" : "电量与 DPI", systemImage: "arrow.down.circle")
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(isReading ? Color.secondary : scheme == .dark ? Color(white: 0.08) : .white)
                             .padding(.horizontal, 12).padding(.vertical, 8)
                             .background(isReading ? theme.elevated : theme.accent, in: RoundedRectangle(cornerRadius: 8))
                     }
                     .buttonStyle(.plain)
-                    .disabled(isReading || isReadingPolling || isReadingCharging || (dpiManager?.isSuspended == true || dpiManager?.drainingOperationIDs.contains(device.id) == true || dpiManager?.readingBatteryIDs.contains(device.id) == true)
+                    .disabled(target == nil || isReading || isReadingPolling || isReadingCharging
                               || dpiManager?.isDeviceBusy(device.id) == true)
-                    .help("手动读取电量与 DPI，不修改设备设置")
-                } else if SystemBatteryService.canRead(device) {
-                    Button(action: onReadSystemBattery) {
-                        Label(isReadingSystemBattery ? "正在读取…" : "读取系统电量", systemImage: "battery.100")
-                            .font(.system(size: 11, weight: .medium))
-                    }
-                    .disabled(isReadingSystemBattery || (dpiManager?.isSuspended == true || dpiManager?.drainingOperationIDs.contains(device.id) == true || dpiManager?.readingBatteryIDs.contains(device.id) == true))
-                    .help("按需读取 macOS 发布的电量，显示系统缓存；不修改设备设置")
+                    .help(dpiOnly ? "只读取 DPI 档位" : "手动读取电量与 DPI，不修改设备设置")
                 }
             }.font(.system(size: 12))
             HStack(spacing: 5) {
@@ -169,29 +192,31 @@ struct DevicePageContent: View {
                 Label(summary.state.detail, systemImage: "hourglass")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
             }
-            if let dpiManager {
-                PreviousReadingsView(assessment: dpiManager.adapterAssessment(for: device))
-            }
-            if !showsKeyboardPower, let issue = dpiManager?.batteryReadouts[device.id]?.issue {
-                Label(issue.message, systemImage: "exclamationmark.circle").font(.system(size: 11)).foregroundStyle(.secondary)
+            if dpiManager != nil { PreviousReadingsView(assessment: assessment) }
+            if !showsKeyboardPower, let session = battery?.session, session.state == .failed,
+               dpiManager?.batteryReadouts[device.id] != nil || !MouseReadService.canRead(device) {
+                Label("电量 · \(session.detail)", systemImage: "exclamationmark.circle")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if isReading || !visibleMouseIssues.isEmpty { readStatus }
-            if isReadingSystemBattery || (systemBattery?.issue != nil && dpiManager?.batteryReadouts[device.id] == nil) { systemBatteryStatus }
             switch selectedPage {
-            case .overview: overview
+            case .overview: overview(batterySession: battery?.session)
             case .controls:
                 if ReclusaBrightnessReadService.canRead(device), let dpiManager {
                     VStack(alignment: .leading, spacing: 18) {
                         KeyboardLightingPanel(device: device, manager: dpiManager)
                         KeyboardPollingPanel(device: device, manager: dpiManager)
                     }
-                    .task(id: "\(device.id)-\(dpiManager.isSuspended)") {
-                        guard await dpiManager.waitUntilAvailable(for: device.id),
-                              dpiManager.devices.contains(device), ReclusaBrightnessReadService.canRead(device) else { return }
+                    .task(id: target) {
+                        guard let target, await dpiManager.waitUntilAvailable(for: device.id),
+                              dpiManager.devices.contains(device), dpiManager.batteryTarget(for: device) == target,
+                              ReclusaBrightnessReadService.canRead(device) else { return }
                         if dpiManager.keyboardBrightnessReadouts[device.id] == nil {
                             await dpiManager.readKeyboardBrightness(for: device.id)
                         }
-                        if !Task.isCancelled, dpiManager.devices.contains(device), dpiManager.pollingReadouts[device.id] == nil {
+                        if !Task.isCancelled, dpiManager.devices.contains(device),
+                           dpiManager.batteryTarget(for: device) == target, dpiManager.pollingReadouts[device.id] == nil {
                             await dpiManager.readPollingRate(for: device.id)
                         }
                     }
@@ -208,13 +233,15 @@ struct DevicePageContent: View {
                     if let dpiManager, MouseReadService.canRead(device) {
                         DPIEditorView(device: device, manager: dpiManager, selectedProfile: profiles.selectedProfile(for: device),
                                       profileLoadRequest: state.profileLoadRequest)
-                        .task(id: "\(device.id)-\(dpiManager.isSuspended)") {
-                            guard await dpiManager.waitUntilAvailable(for: device.id) else { return }
-                            if dpiManager.mouseReadouts[device.id] == nil {
-                                await dpiManager.readMouseState(for: device.id)
+                        .task(id: target) {
+                            guard let target, await dpiManager.waitUntilAvailable(for: device.id),
+                                  dpiManager.devices.contains(device), dpiManager.batteryTarget(for: device) == target else { return }
+                            if dpiManager.adapterAssessment(for: device).capability("dpi")?.session.state == .notRead {
+                                await dpiManager.readMouseDPI(for: device.id)
                             }
-                            if !Task.isCancelled, dpiManager.pollingReadouts[device.id] == nil,
-                               await dpiManager.waitUntilAvailable(for: device.id) {
+                            if !Task.isCancelled, await dpiManager.waitUntilAvailable(for: device.id),
+                               dpiManager.devices.contains(device), dpiManager.batteryTarget(for: device) == target,
+                               dpiManager.pollingReadouts[device.id] == nil {
                                 await dpiManager.readPollingRate(for: device.id)
                             }
                         }
@@ -233,15 +260,12 @@ struct DevicePageContent: View {
                 } else {
                     ProfileUnavailableView(device: device)
                 }
-            case .information: DeviceInformationView(device: device, logs: logs,
-                assessment: dpiManager?.adapterAssessment(for: device)
-                    ?? AdapterCatalog.assess(device, telemetry: telemetry, systemBattery: systemBattery, polling: polling,
-                        charging: charging, activity: .init(reading: isReading ? ["battery", "dpi", "stages"] : [])))
+            case .information: DeviceInformationView(device: device, logs: logs, assessment: assessment)
             }
         }
     }
 
-    private var overview: some View {
+    private func overview(batterySession: CapabilitySession?) -> some View {
         VStack(alignment: .leading, spacing: 19) {
             HStack(spacing: 6) {
                 VStack(alignment: .leading, spacing: 13) {
@@ -280,10 +304,12 @@ struct DevicePageContent: View {
             .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(theme.line) }
             if !showsKeyboardPower && !DeviceReadRegistry.backends(for: device).isEmpty {
                 let battery = batterySummary
+                let status = batterySession?.failureKind?.title ?? batterySession?.state.title ?? "尚未读取"
                 HStack(spacing: 0) {
                     metric("电池电量", value: battery.map { "\($0.percent)%" } ?? "—",
-                           detail: battery?.source ?? (dpiManager?.capabilityActivity(for: device.id).reading.contains("battery") == true ? "正在读取" : "未取得"),
-                           icon: battery.map { batterySymbol($0.percent) } ?? "battery.0", acquiredAt: battery?.acquiredAt)
+                           detail: battery?.source ?? status,
+                           icon: battery.map { batterySymbol($0.percent) } ?? "battery.0", acquiredAt: battery?.acquiredAt,
+                           valueColor: battery.map { theme.batteryColor($0.percent, normal: .primary) } ?? .primary)
                     if MouseReadService.canRead(device) {
                         Divider().frame(height: 50)
                         metric("灵敏度", value: telemetry?.dpi.map {
@@ -343,45 +369,13 @@ struct DevicePageContent: View {
         }
     }
 
-    private var systemBatteryStatus: some View {
-        HStack(alignment: .top, spacing: 11) {
-            Image(systemName: isReadingSystemBattery ? "arrow.triangle.2.circlepath" : systemBattery?.percent != nil ? "battery.100" : "exclamationmark.circle")
-                .font(.system(size: 16)).foregroundStyle(theme.accent)
-            VStack(alignment: .leading, spacing: 6) {
-                if isReadingSystemBattery {
-                    Text("正在读取 macOS 电量信息").font(.system(size: 12, weight: .medium))
-                } else if let reading = systemBattery {
-                    HStack {
-                        Text(reading.percent.map { "系统电量 · \($0)%" } ?? "系统电量未取得")
-                            .font(.system(size: 12, weight: .medium))
-                        Spacer()
-                        Text(reading.acquiredAt.formatted(date: .omitted, time: .standard))
-                            .font(.system(size: 10, design: .monospaced)).foregroundStyle(.tertiary)
-                    }
-                    if let issue = reading.issue {
-                        if let kind = reading.failureKind { SmallBadge(title: kind.title, color: .orange) }
-                        Text(issue).font(.system(size: 10)).foregroundStyle(.secondary)
-                    }
-                    if let source = reading.source {
-                        Text("系统缓存 · \(source.title)")
-                            .font(.system(size: 10)).foregroundStyle(.secondary)
-                            .help("时间为应用取得时间，设备测量时间未知；不自动轮询")
-                    }
-                }
-            }
-        }
-        .padding(15).frame(maxWidth: .infinity, alignment: .leading)
-        .background(theme.accent.opacity(0.055), in: RoundedRectangle(cornerRadius: 12))
-        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(theme.accent.opacity(0.16)) }
-    }
-
     private var readStatus: some View {
         HStack(alignment: .top, spacing: 11) {
             Image(systemName: isReading ? "arrow.triangle.2.circlepath" : telemetry?.issues.isEmpty == true ? "checkmark.circle" : "exclamationmark.circle")
                 .font(.system(size: 16)).foregroundStyle(theme.accent)
             VStack(alignment: .leading, spacing: 6) {
                 if isReading {
-                    Text("正在读取电量与 DPI").font(.system(size: 12, weight: .medium))
+                    Text(dpiManager?.capabilityActivity(for: device.id).reading.contains("battery") == false ? "正在读取 DPI" : "正在读取电量与 DPI").font(.system(size: 12, weight: .medium))
                     Text("查询在后台执行，请等待设备响应。").font(.system(size: 10)).foregroundStyle(.secondary)
                 } else if let telemetry {
                     HStack {
@@ -403,12 +397,12 @@ struct DevicePageContent: View {
         .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(theme.accent.opacity(0.16)) }
     }
 
-    private func metric(_ title: String, value: String, detail: String, icon: String, acquiredAt: Date? = nil) -> some View {
+    private func metric(_ title: String, value: String, detail: String, icon: String, acquiredAt: Date? = nil,
+                        valueColor: Color = .primary) -> some View {
         VStack(alignment: .leading, spacing: 9) {
             Label(title, systemImage: icon).font(.system(size: 10)).foregroundStyle(.secondary)
-            HStack(alignment: .firstTextBaseline, spacing: 9) {
-                Text(value).font(.system(size: 21, weight: .medium, design: .rounded))
-            }
+            Text(value).font(.system(size: 21, weight: .medium, design: .rounded))
+                .monospacedDigit().foregroundStyle(valueColor)
             Text(detail).font(.system(size: 10)).foregroundStyle(.secondary)
             if let acquiredAt {
                 Text("取得于 \(acquiredAt.formatted(date: .abbreviated, time: .shortened))")

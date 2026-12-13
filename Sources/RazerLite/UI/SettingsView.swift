@@ -59,7 +59,7 @@ struct SettingsView: View {
                             }
                         }
                     } else if !manager.physicalDevices.isEmpty {
-                        Text("自动刷新暂不可用，可在设备页手动读取。")
+                        Text("可从菜单栏手动刷新电量。自动刷新尚未开放。")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     if offersBatteryAlerts {

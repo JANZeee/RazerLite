@@ -38,6 +38,10 @@ struct MenuBarView: View {
                 NSApp.activate(ignoringOtherApps: true)
             }
         }
+        BatteryRefreshButton(manager: manager, inMenu: true)
+        if let result = manager.lastBatteryBatch, result.total > 1, result.skipped > 0 || result.failed > 0 {
+            Text(result.summary)
+        }
         localProfilesMenu
         Divider()
         Button("打开设备窗口") {
@@ -58,8 +62,17 @@ struct MenuBarView: View {
     }
 
     private func deviceTitle(_ device: DeviceInfo) -> String {
-        device.product + DeviceDashboard.suffix(for: device, in: manager.physicalDevices)
-            + (batterySummary(device).map { " · \($0.percent)%" } ?? "")
+        let name = device.presentation.name + DeviceDashboard.suffix(for: device, in: manager.physicalDevices)
+        if let reading = batterySummary(device) {
+            let prefix = SystemBatteryService.canRead(device) ? "缓存 " : ""
+            return name + " · " + prefix + "\(reading.percent)%"
+        }
+        let session = manager.adapterAssessment(for: device).capability("battery")?.session
+        switch session?.state {
+        case .reading: return name + " · 读取中…"
+        case .failed: return name + " · " + (session?.failureKind?.title ?? "电量未取得")
+        default: return name
+        }
     }
 
     private func batterySummary(_ device: DeviceInfo) -> MenuBatterySummary? { manager.batterySummary(for: device) }
@@ -73,6 +86,7 @@ struct MenuBarView: View {
                 Text("取得于 \(battery.acquiredAt.formatted(date: .abbreviated, time: .shortened))")
             } else {
                 Text("电量：\(capability.session.state.title)\(capability.session.state == .failed ? capability.session.failureKind.map { " · \($0.title)" } ?? "" : "")")
+                if let hint = capability.session.batteryRetryHint(for: device) { Text(hint) }
                 if let previous = capability.session.previous {
                     Text("上次电量：\(previous.value) · 历史值")
                     Text("\(previous.at.formatted(date: .abbreviated, time: .shortened)) · \(previous.source)")
@@ -94,8 +108,8 @@ struct MenuBarView: View {
         if session.state == .reading { return "正在读取电量…" }
         let retry = session.state == .failed || session.state == .cancelled
         if SystemBatteryService.canRead(device) { return retry ? "重试读取系统电量" : "读取系统电量" }
-        if KeyboardPowerReadService.canRead(device) { return retry ? "重试电量试读" : "试读电量" }
-        return retry ? "重试读取电量" : "读取电量"
+        if manager.batteryTarget(for: device)?.backend == .blackWidowLowProfileUSB { return retry ? "重试电量试读" : "试读电量" }
+        return retry ? "重试读取电量" : session.state == .succeeded ? "刷新电量" : "读取电量"
     }
 
     @ViewBuilder

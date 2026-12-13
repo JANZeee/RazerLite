@@ -99,7 +99,8 @@ struct BatteryReadingTests {
         #expect(await gate.calls == 1)
         let response = BatteryReading(deviceID: device.id, interfaceIDs: device.interfaces.map(\.id).sorted(), backend: .viperV4USB,
             percent: 0, acquiredAt: Date(timeIntervalSince1970: 2000), source: .device, issue: nil)
-        await gate.finish(response); await task.value
+        await gate.finish(response)
+        #expect(await task.value == response)
         #expect(manager.batterySummary(for: device)?.percent == 0)
         #expect(manager.adapterAssessment(for: device).capability("battery")?.session.value == "0%")
         manager.stop()
@@ -116,7 +117,7 @@ struct BatteryReadingTests {
         discovery.interfaces = []; discovery.refresh()
         await gate.finish(.init(deviceID: device.id, interfaceIDs: device.interfaces.map(\.id).sorted(), backend: .viperV4USB,
                                percent: 10, acquiredAt: .now, source: .device, issue: nil))
-        await task.value
+        #expect(await task.value == nil)
         #expect(events == 0 && manager.batteryReadouts.isEmpty)
         subscription.cancel(); manager.stop()
     }

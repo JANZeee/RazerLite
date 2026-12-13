@@ -82,8 +82,7 @@ public final class KeyboardPowerReadService: KeyboardPowerReadingService, Sendab
                         }
                     }
                 } catch {
-                    issue = MouseReadIssue(field: field.rawValue, message: error.localizedDescription,
-                                           kind: ReadFailureClassifier.classify(error))
+                    issue = .deviceReadFailure(error, field: field.rawValue)
                 }
                 continuation.resume(returning: KeyboardPowerReading(deviceID: device.id, interfaceID: interface?.id,
                     field: field, readAt: Date(), batteryPercent: battery, chargingState: charging, issue: issue))

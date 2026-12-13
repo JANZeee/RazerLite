@@ -229,8 +229,9 @@ public enum AdapterCatalog {
                 case "battery" where battery != nil:
                     let value = battery!
                     session = result(valid: value.isValid, at: value.acquiredAt,
-                        source: simulation ? "模拟服务 · 非硬件证据" : value.source.title,
-                        issue: value.issue?.message, kind: value.issue?.kind)
+                        source: simulation ? "模拟服务 · 非硬件证据" : value.sourceTitle,
+                        issue: value.issue?.message, kind: value.issue?.kind,
+                        success: value.source == .systemCache ? "时间为应用取得缓存的时间，设备采样时间未知。" : "仅代表读取时的状态，不表示持续在线。")
                 case "battery" where system != nil:
                     let value = system!
                     let valid = value.percent.map { (0...100).contains($0) } == true && value.source != nil
@@ -248,7 +249,9 @@ public enum AdapterCatalog {
                         let field = id == "battery" ? "battery" : "dpi"
                         let issue = mouse.issues.first { $0.field == field || $0.field == "interface" }
                         let valid = id == "battery" ? mouse.batteryPercent.map { (0...100).contains($0) } == true : mouse.dpi != nil
-                        if !valid, issue == nil, !mouse.issues.isEmpty {
+                        if id == "battery", mouse.batteryPercent == nil, issue == nil {
+                            session = unread()
+                        } else if !valid, issue == nil, !mouse.issues.isEmpty {
                             session = .init(.notRead, at: mouse.readAt, detail: "前一字段查询失败，本字段未取得结果；不填入默认值。")
                         } else {
                             session = result(valid: valid, at: mouse.readAt, source: source, issue: issue?.message, kind: issue?.kind)
