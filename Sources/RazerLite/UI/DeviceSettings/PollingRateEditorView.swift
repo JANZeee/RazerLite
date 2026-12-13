@@ -1,66 +1,82 @@
 import SwiftUI
 import RazerLiteCore
 
-@MainActor
-private final class PollingRateEditorState: ObservableObject {
-    @Published var hertz: Int?
-}
-
+/// Both keyboards and mice use a single row of the rates approved for their route.
+/// The highlight follows a device reading, never a click or pending plan.
 struct PollingRateEditorView: View {
     let device: DeviceInfo
     @ObservedObject var manager: DeviceManager
-    @StateObject private var editor = PollingRateEditorState()
-    private var busy: Bool { manager.isSuspended || manager.isDeviceBusy(device.id) }
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Divider()
-            Picker("回报率", selection: Binding(get: { editor.hertz }, set: { hertz in
-                editor.hertz = hertz
-                guard let hertz else { return }
-                Task { await manager.preparePollingChange(for: device.id, hertz: hertz) }
-            })) {
-                Text("选择回报率").tag(Int?.none)
-                ForEach(PollingRateControlService.supportedRates(for: device), id: \.self) { hertz in
-                    Text("\(hertz) Hz").tag(Optional(hertz))
-                }
-                if let hertz = editor.hertz, !PollingRateControlService.supportedRates(for: device).contains(hertz) {
-                    Text("\(hertz) Hz · 当前").tag(Optional(hertz))
-                }
-            }.frame(maxWidth: 280).disabled(busy)
-            Text("选择后确认应用，可能短暂中断无线连接。")
-                .font(.system(size: 10)).foregroundStyle(.secondary)
-            if let error = manager.pollingWriteErrors[device.id] {
-                Text(error).font(.system(size: 11)).foregroundStyle(.red)
+        let id = device.id
+        let reading = manager.pollingReadouts[id]
+        let pending = manager.pendingPollingChanges[id]
+        let connection = manager.manualReadConnection(for: device)
+        VStack(alignment: .leading, spacing: 10) {
+            if let connection, let reading, reading.issue == nil, let rate = reading.configuredHertz {
+                rateButtons(current: rate, connection: connection)
             }
-            if let result = manager.pollingWriteResults[device.id],
-               (manager.pollingReadouts[device.id]?.readAt ?? .distantPast) <= result.completedAt {
+            if let error = manager.pollingWriteErrors[id] {
+                Text(error).font(.caption).foregroundStyle(.red)
+            }
+            if let result = manager.pollingWriteResults[id], result.isRelevant(to: reading) {
                 Label(result.message, systemImage: result.outcome == .verified ? "checkmark.circle" : "exclamationmark.triangle")
-                    .font(.system(size: 11)).foregroundStyle(result.outcome == .verified ? Color.secondary : .orange)
+                    .font(.caption).foregroundStyle(result.outcome == .verified ? Color.secondary : .orange)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .sheet(item: Binding(get: { manager.pendingPollingChanges[device.id] }, set: { value in
-            if value == nil { manager.cancelPollingChange(for: device.id) }
+        .sheet(item: Binding(get: { manager.pendingPollingChanges[id] }, set: { value in
+            if value == nil, let pending { manager.cancelPollingChange(for: id, planID: pending.id) }
         })) { plan in
             PollingRateConfirmationView(
                 plan: plan, suffix: DeviceDashboard.suffix(for: device, in: manager.physicalDevices),
                 isSimulation: manager.isSimulation,
-                onCancel: { manager.cancelPollingChange(for: device.id) },
-                onConfirm: { Task { await manager.confirmPollingChange(for: device.id, planID: plan.id) } })
+                onCancel: { manager.cancelPollingChange(for: id, planID: plan.id) },
+                onConfirm: {
+                    Task { @MainActor in
+                        guard let connection, manager.manualReadConnection(for: device) == connection else { return }
+                        await manager.confirmPollingChange(for: id, planID: plan.id)
+                    }
+                })
         }
-        .onAppear {
-            if let current = manager.pollingReadouts[device.id]?.configuredHertz { editor.hertz = current }
+        .task(id: pending?.id) {
+            guard let pending else { return }
+            do { try await Task.sleep(for: pending.remainingValidity) } catch { return }
+            guard !Task.isCancelled else { return }
+            manager.expirePollingChange(for: id, planID: pending.id)
         }
-        .onChange(of: manager.pollingReadouts[device.id]?.configuredHertz) { value in
-            if manager.pendingPollingChanges[device.id] == nil { editor.hertz = value }
+        .onDisappear {
+            guard let connection, manager.manualReadConnection(for: device) == connection else { return }
+            manager.cancelPollingChange(for: id, planID: pending?.id)
         }
-        .onChange(of: manager.pendingPollingChanges[device.id]?.id) { value in
-            if value == nil, let current = manager.pollingReadouts[device.id]?.configuredHertz { editor.hertz = current }
+    }
+
+    private func rateButtons(current: Int, connection: UUID) -> some View {
+        let rates = PollingRateControlService.supportedRates(for: device)
+        let theme = RazerTheme(scheme: scheme)
+        return HStack(spacing: 6) {
+            ForEach(rates, id: \.self) { rate in
+                let selected = current == rate
+                Button {
+                    Task { @MainActor in
+                        await manager.preparePollingChange(for: device, connection: connection, current: current, hertz: rate)
+                    }
+                } label: {
+                    Text(String(rate) + " Hz").font(.system(size: 12, weight: .medium)).monospacedDigit()
+                        .lineLimit(1).minimumScaleFactor(0.8).frame(maxWidth: .infinity)
+                        .padding(.vertical, 7)
+                        .background(selected ? theme.selected : theme.elevated, in: RoundedRectangle(cornerRadius: 7))
+                        .overlay {
+                            if selected { RoundedRectangle(cornerRadius: 7).strokeBorder(theme.accent) }
+                        }.contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                    .foregroundStyle(selected ? theme.accent : Color.primary)
+                    .allowsHitTesting(!selected)
+                    .disabled(manager.isDeviceBusy(device.id))
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .help(selected ? "当前配置" : "确认后应用，可能短暂中断无线连接。")
+            }
         }
-        .onChange(of: manager.pollingWriteErrors[device.id]) { value in
-            if value != nil { editor.hertz = nil }
-        }
-        .onDisappear { manager.cancelPollingChange(for: device.id) }
     }
 }

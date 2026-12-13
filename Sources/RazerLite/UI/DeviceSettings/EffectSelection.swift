@@ -46,14 +46,21 @@ struct EffectModePicker: View {
 
 struct EffectParameters: View {
     @ObservedObject var selection: EffectSelection
+    private static let palette: [(name: String, rgb: LightingRGB)] = [
+        ("荧光绿", .init(red: 68, green: 214, blue: 44)),
+        ("薄荷绿", .init(red: 15, green: 195, blue: 133)),
+        ("天蓝", .init(red: 0, green: 163, blue: 255)),
+        ("紫罗兰", .init(red: 155, green: 107, blue: 255)),
+        ("玫红", .init(red: 255, green: 66, blue: 100)),
+        ("暖橙", .init(red: 255, green: 193, blue: 130)),
+        ("白色", .init(red: 255, green: 255, blue: 255))
+    ]
 
     var body: some View {
         if selection.id == 1 || selection.id == 2 {
-            HStack(spacing: 10) {
-                ColorPicker("颜色", selection: Binding(get: { selection.color.color }, set: {
-                    if let rgb = LightingRGB($0) { selection.color = rgb }
-                }), supportsOpacity: false).labelsHidden().fixedSize().accessibilityLabel("灯光颜色")
-                Text(selection.color.hex).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 14) { swatches; customColor }
+                VStack(alignment: .leading, spacing: 8) { swatches; customColor }
             }
         } else if selection.id == 4 {
             Picker("方向", selection: $selection.left) {
@@ -61,5 +68,38 @@ struct EffectParameters: View {
                 Text("向右").tag(false)
             }.pickerStyle(.segmented).fixedSize()
         }
+    }
+
+    private var swatches: some View {
+        HStack(spacing: 3) {
+            ForEach(Self.palette.indices, id: \.self) { index in
+                let swatch = Self.palette[index]
+                let selected = selection.color == swatch.rgb
+                Button {
+                    selection.color = swatch.rgb
+                } label: {
+                    Circle().fill(swatch.rgb.color)
+                        .overlay(Circle().strokeBorder(.primary.opacity(0.18)))
+                        .frame(width: 16, height: 16)
+                        .padding(3)
+                        .overlay { if selected { Circle().strokeBorder(.primary, lineWidth: 1.5) } }
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("\(swatch.name) · \(swatch.rgb.hex)")
+                .accessibilityLabel(swatch.name)
+                .accessibilityValue(swatch.rgb.hex)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }.fixedSize()
+    }
+
+    private var customColor: some View {
+        HStack(spacing: 8) {
+            ColorPicker("颜色", selection: Binding(get: { selection.color.color }, set: {
+                if let rgb = LightingRGB($0) { selection.color = rgb }
+            }), supportsOpacity: false).labelsHidden().accessibilityLabel("自定义灯光颜色")
+            Text(selection.color.hex).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+        }.fixedSize()
     }
 }

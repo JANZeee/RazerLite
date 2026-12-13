@@ -14,8 +14,8 @@ struct HuntsmanBrightnessPanel: View {
         } else {
             SurfaceCard {
                 HStack(spacing: 14) {
-                    Label("灯光亮度", systemImage: "sun.max").font(.headline)
-                    Text(manager.isSuspended ? "暂停中" : "USB 接口或版本未匹配，可使用下方快捷键")
+                    Label("亮度", systemImage: "sun.max").font(.headline)
+                    Text(manager.isSuspended ? "暂停中" : "USB 未匹配，可用快捷键")
                         .font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     Button("查看接口", action: showInformation)
@@ -57,24 +57,24 @@ private struct HuntsmanBrightnessEditor: View {
         let reading = manager.keyboardBrightnessReadouts[device.id]
         let reviewed = draft.review
         SurfaceCard {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(spacing: 12) {
-                    Image(systemName: "sun.max").font(.system(size: 24, weight: .light))
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 10) {
+                    Image(systemName: "sun.max").font(.system(size: 19, weight: .regular))
                         .foregroundStyle(RazerTheme(scheme: scheme).accent).accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 5) {
-                        HStack(spacing: 8) {
-                            Text("灯光亮度").font(.headline)
-                            SmallBadge(title: "实验功能")
-                        }
-                        Text("配置 1 · 背光亮度").font(.caption).foregroundStyle(.secondary)
-                    }
+                    Text("亮度").font(.headline)
                     Spacer(minLength: 0)
-                    if let reading, reading.hasValue, let percent = reading.percent {
-                        Text("已读取 \(percent)%").font(.callout).monospacedDigit()
-                            .help("读取于 \(reading.readAt.formatted(date: .abbreviated, time: .standard))")
+                    if let reading, reading.hasValue, let percent = reading.percent,
+                       percent == 0 || (draft.edit?.target.reading == reading && draft.edit?.percent != percent) {
+                        Text("已读 \(percent)%").font(.callout).monospacedDigit()
+                            .help("配置 1 · 读取于 \(reading.readAt.formatted(date: .abbreviated, time: .standard))")
                     }
-                    Button(isReading ? "读取中…" : reading == nil ? "读取亮度" : "重新读取", action: read)
-                        .disabled(busy).fixedSize()
+                    Button(action: read) {
+                        if reading?.hasValue == true && !isReading {
+                            Image(systemName: "arrow.clockwise").accessibilityLabel("重新读取亮度")
+                        } else {
+                            Text(isReading ? "读取中…" : reading == nil ? "读取亮度" : "重试")
+                        }
+                    }.disabled(busy).fixedSize()
                         .help("仅查询配置 1 的背光亮度，不切换配置或调整灯光。")
                 }
                 if let target = manager.huntsmanBrightnessTarget(for: device), let percent = target.reading.percent {
@@ -118,27 +118,25 @@ private struct HuntsmanBrightnessEditor: View {
         let edited = draft.edit.flatMap { $0.target == target ? $0.percent : nil }
         let percent = edited ?? max(1, currentPercent)
         let noDraft = currentPercent == 0 && edited == nil
-        return VStack(spacing: 10) {
-            HStack(spacing: 12) {
-                Slider(value: Binding(get: { Double(percent) }, set: { value in
-                    guard !busy, manager.huntsmanBrightnessTarget(for: device) == target else { return }
-                    let next = Int(value.rounded())
-                    guard edited != next else { return }
-                    draft.feedback = nil
-                    draft.edit = .init(target: target, percent: next)
-                }), in: 1...100)
-                    .tint(RazerTheme(scheme: scheme).accent)
-                    .accessibilityLabel("预览目标亮度").accessibilityValue(noDraft ? "未调整" : "\(percent)%")
-                Text(noDraft ? "未调整" : "目标 \(percent)%").font(.system(size: 16, weight: .medium, design: .rounded))
-                    .monospacedDigit().frame(width: 88, alignment: .trailing)
-            }
-            HStack {
-                Text("拖动仅预览 1%–100%，确认后才写入。").font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Button(draft.checking ? "检查中…" : "检查变更…") { check(target, percent: percent) }
-                    .buttonStyle(.borderedProminent).disabled(edited == nil || percent == currentPercent)
-            }
-        }.disabled(busy)
+        return HStack(spacing: 12) {
+            Slider(value: Binding(get: { Double(percent) }, set: { value in
+                guard !busy, manager.huntsmanBrightnessTarget(for: device) == target else { return }
+                let next = Int(value.rounded())
+                guard edited != next else { return }
+                draft.feedback = nil
+                draft.edit = .init(target: target, percent: next)
+            }), in: 1...100)
+                .tint(RazerTheme(scheme: scheme).accent)
+                .help("拖动仅预览 1%–100%，确认后才写入。")
+                .accessibilityLabel("预览目标亮度").accessibilityValue(noDraft ? "未调整" : "\(percent)%")
+            Text(noDraft ? "未调整" : percent == currentPercent ? "\(percent)%" : "预览 \(percent)%").font(.callout)
+                .monospacedDigit().frame(width: 74, alignment: .trailing)
+                .help("配置 1 · 读取于 \(target.reading.readAt.formatted(date: .abbreviated, time: .standard))")
+            Button(draft.checking ? "检查中…" : "检查变更…") { check(target, percent: percent) }
+                .buttonStyle(.borderedProminent).disabled(edited == nil || percent == currentPercent)
+        }
+        .preference(key: LightingPreviewKey.self, value: LightingPreview(percent: noDraft ? currentPercent : percent))
+        .disabled(busy)
     }
 
     @ViewBuilder private func feedback(_ reading: KeyboardBrightnessReading?) -> some View {
@@ -225,35 +223,38 @@ struct HuntsmanLightingShortcuts: View {
 
     var body: some View {
         SurfaceCard {
-            VStack(alignment: .leading, spacing: 16) {
-                HStack {
-                    Label("灯光快捷键", systemImage: "sun.max").font(.headline)
-                    Spacer()
-                    SynapseWebLink().font(.caption)
-                }
-                HStack(spacing: 12) {
-                    Text("在键盘上按").foregroundStyle(.secondary)
-                    key("Fn + F11")
-                    Text("调暗")
-                    key("Fn + F12")
-                    Text("调亮")
-                }
-                Divider()
-                HStack(spacing: 10) {
-                    key("Fn + 右 Ctrl")
-                    Text("按住组合键，再按数字键切换灯效").foregroundStyle(.secondary)
-                }
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .leading), count: 5), spacing: 10) {
-                    ForEach(effects.indices, id: \.self) { index in
-                        HStack(spacing: 7) {
-                            key(String((index + 1) % 10))
-                            Text(effects[index]).lineLimit(1)
-                        }.accessibilityElement(children: .combine)
+            DisclosureGroup {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 10) {
+                        key("Fn + F11")
+                        Text("调暗")
+                        key("Fn + F12").padding(.leading, 8)
+                        Text("调亮")
+                        Spacer()
+                        SynapseWebLink().font(.caption)
                     }
-                }
-                Text("重复按 2、3、6、7、8、0 的组合键换色，5 或 9 换方向。Safe Mode 固定红光。")
-                    .font(.caption).foregroundStyle(.secondary)
-            }.font(.system(size: 12))
+                    Divider()
+                    HStack(spacing: 10) {
+                        key("Fn + 右 Ctrl")
+                        Text("按住后按数字键切换灯效").foregroundStyle(.secondary)
+                    }
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .leading), count: 5), spacing: 10) {
+                        ForEach(effects.indices, id: \.self) { index in
+                            let digit = (index + 1) % 10
+                            HStack(spacing: 7) {
+                                key(String(digit))
+                                Text(effects[index]).lineLimit(1)
+                            }.accessibilityElement(children: .ignore)
+                                .accessibilityLabel("Fn + 右 Ctrl + \(digit)，\(effects[index])")
+                        }
+                    }
+                    Text("重复按 2、3、6、7、8、0 的组合键换色，5 或 9 换方向。Safe Mode 固定红光。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }.font(.system(size: 12)).padding(.top, 12)
+            } label: {
+                Label("灯光快捷键", systemImage: "keyboard").font(.headline)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 

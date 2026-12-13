@@ -111,7 +111,7 @@ struct DeviceSidebarContent: View {
                     .foregroundStyle(Color(white: 0.10)).frame(width: 35, height: 35)
                     .background(RazerTheme.green, in: RoundedRectangle(cornerRadius: 10))
                 Text("RazerLite").font(.system(size: 17, weight: .semibold)).tracking(-0.3)
-            }.padding(.horizontal, 21).padding(.top, 24).padding(.bottom, 30)
+            }.padding(.horizontal, 21).padding(.top, 24).padding(.bottom, 22)
             HStack {
                 Text("我的设备").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
                 Spacer()
@@ -131,11 +131,10 @@ struct DeviceSidebarContent: View {
                 SettingsLink { Label("设置", systemImage: "gearshape").font(.system(size: 12)) }
                     .buttonStyle(.plain).foregroundStyle(.secondary).padding(.horizontal, 24).padding(.bottom, 20)
             }
-            HStack(spacing: 7) {
-                Circle().fill(monitoring ? theme.accent : .secondary).frame(width: 5, height: 5)
-                Text(monitoring ? "自动发现设备" : "发现已暂停")
-                    .font(.system(size: 10)).foregroundStyle(.secondary)
-            }.padding(.horizontal, 24).padding(.bottom, 24)
+            if !monitoring {
+                Label("发现已暂停", systemImage: "pause.circle").font(.caption).foregroundStyle(.secondary)
+                    .padding(.horizontal, 24).padding(.bottom, 12)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(theme.sidebar)
@@ -169,7 +168,7 @@ struct DeviceSidebarContent: View {
             HStack(spacing: 11) {
                 Image(systemName: device.presentation.icon).font(.system(size: 19, weight: .regular))
                     .foregroundStyle(selected ? theme.accent : .secondary)
-                    .frame(width: 36, height: 40)
+                    .frame(width: 26, height: 38)
                 VStack(alignment: .leading, spacing: 5) {
                     Text(device.presentation.name + suffix).font(.system(size: 12, weight: selected ? .semibold : .medium))
                         .lineLimit(1).truncationMode(.middle)
@@ -187,7 +186,7 @@ struct DeviceSidebarContent: View {
                 Spacer(minLength: 0)
                 if selected { RoundedRectangle(cornerRadius: 2).fill(theme.accent).frame(width: 3, height: 17) }
             }
-            .padding(.horizontal, 11).padding(.vertical, 12)
+            .padding(.horizontal, 9).padding(.vertical, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(selected ? theme.selected : .clear, in: RoundedRectangle(cornerRadius: 11))
             .overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(selected ? theme.accent.opacity(0.12) : .clear) }
@@ -221,8 +220,8 @@ private struct DeviceEmptyState: View {
             Text("连接你的设备")
                 .font(.system(size: 26, weight: .semibold)).tracking(-0.6).padding(.top, 27)
             Text(preferences.showOtherKeyboardsAndMice
-                 ? "正在查找雷蛇外设及其他品牌的外接键鼠。"
-                 : "自动发现雷蛇外设。找不到蓝牙键鼠时，试试检查连接。")
+                 ? "正在查找外接键鼠和雷蛇设备"
+                 : "正在查找雷蛇设备")
                 .font(.system(size: 12)).foregroundStyle(.secondary).padding(.top, 10)
             Button(action: onCheck) { Label("检查连接", systemImage: "stethoscope") }
                 .buttonStyle(.bordered).controlSize(.large).padding(.top, 25)

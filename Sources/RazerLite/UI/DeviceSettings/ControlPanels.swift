@@ -9,84 +9,111 @@ struct PerformancePanel: View {
     var isReadingPolling = false
     var pollingDisabled = false
     var onReadPolling: () -> Void = {}
-    @Environment(\.colorScheme) private var scheme
+
     var body: some View {
         let status = manager?.adapterAssessment(for: device).capability("dpi")?.session.state
-        VStack(alignment: .leading, spacing: 20) {
-            Text("灵敏度与回报率").font(.system(size: 24, weight: .semibold))
-            if !MouseReadService.canRead(device) {
-                Text("此型号的性能查询尚未适配。").font(.system(size: 12)).foregroundStyle(.secondary)
-            }
-            SurfaceCard {
-                VStack(alignment: .leading, spacing: 21) {
-                    HStack { Label("灵敏度", systemImage: "scope"); Spacer(); SmallBadge(title: telemetry?.dpi != nil ? "设备读数" : status?.title ?? "尚未读取") }
-                        .font(.system(size: 12, weight: .medium))
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(telemetry?.dpi.map { String($0.current.x) } ?? "—").font(.system(size: 46, weight: .light, design: .rounded))
-                        Text("DPI").font(.system(size: 13)).foregroundStyle(.secondary)
-                    }
+        SurfaceCard {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Label("DPI 档位", systemImage: "scope").font(.headline)
+                    Spacer()
                     if let dpi = telemetry?.dpi {
-                        Text("X \(dpi.current.x) / Y \(dpi.current.y) · 当前第 \(dpi.activeStage) 档")
-                            .font(.system(size: 11)).foregroundStyle(.secondary)
-                        HStack(spacing: 10) {
-                            ForEach(Array(dpi.stages.enumerated()), id: \.offset) { index, stage in
-                                Button {
-                                    guard let manager else { return }
-                                    Task { await manager.prepareDPIStageSwitch(for: device.id, baseline: dpi, stage: index + 1) }
-                                } label: {
-                                    VStack(alignment: .leading, spacing: 7) {
-                                        Text("\(index + 1) 档").font(.system(size: 10)).foregroundStyle(.secondary)
-                                        Text(stage.x == stage.y ? "\(stage.x)" : "\(stage.x) / \(stage.y)")
-                                            .font(.system(size: 13, weight: .medium, design: .rounded)).lineLimit(1).minimumScaleFactor(0.7)
-                                    }
-                                    .frame(maxWidth: .infinity, alignment: .leading).padding(12)
-                                    .background(RazerTheme(scheme: scheme).accent.opacity(dpi.activeStage == index + 1 ? 0.12 : 0.025), in: RoundedRectangle(cornerRadius: 9))
-                                    .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(RazerTheme(scheme: scheme).accent.opacity(dpi.activeStage == index + 1 ? 0.5 : 0.08)) }
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .disabled(dpi.activeStage == index + 1 || manager == nil || manager?.isSuspended == true
-                                          || manager?.isDeviceBusy(device.id) == true)
-                                .accessibilityLabel("第 \(index + 1) 档，X \(stage.x) / Y \(stage.y) DPI")
-                                .accessibilityAddTraits(dpi.activeStage == index + 1 ? .isSelected : [])
-                                .help(dpi.activeStage == index + 1 ? "当前档位" : "切换到此档位，确认后应用")
-                            }
-                        }
+                        SmallBadge(title: "第 \(dpi.activeStage) 档")
                     } else {
-                        Text(status == .reading ? "正在读取 DPI 档位…" : "可在上方单独读取 DPI。").font(.system(size: 11)).foregroundStyle(.secondary)
-                    }
-                }.frame(maxWidth: .infinity, alignment: .leading)
-            }
-            SurfaceCard {
-                VStack(alignment: .leading, spacing: 15) {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 11) {
-                            Label("回报率配置", systemImage: "waveform.path").font(.system(size: 12, weight: .medium))
-                            Text("配置读数 · 非实测频率").font(.system(size: 10)).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Text(polling?.configuredHertz.map { "\($0) Hz" } ?? "— Hz")
-                            .font(.system(size: 26, weight: .light, design: .rounded)).foregroundStyle(.secondary)
-                    }
-                    HStack {
-                        if let reading = polling {
-                            Text("\(reading.issue == nil ? "取得于" : "尝试于") \(reading.readAt.formatted(date: .omitted, time: .standard))")
-                                .font(.system(size: 10, design: .monospaced)).foregroundStyle(.tertiary)
-                        }
-                        Spacer()
-                        if PollingRateReadService.canRead(device) {
-                            Button(isReadingPolling ? "正在读取…" : "读取回报率") { onReadPolling() }
-                                .disabled(isReadingPolling || pollingDisabled)
-                        }
-                    }
-                    if let manager, PollingRateReadService.canRead(device) {
-                        PollingRateEditorView(device: device, manager: manager)
-                    }
-                    if let issue = polling?.issue {
-                        if let kind = issue.kind { SmallBadge(title: kind.title, color: .orange) }
-                        Text(issue.message).font(.system(size: 11)).foregroundStyle(.secondary)
+                        SmallBadge(title: status?.title ?? "尚未读取")
                     }
                 }
+                if !MouseReadService.canRead(device) {
+                    Text("此型号暂不支持性能查询。").font(.callout).foregroundStyle(.secondary)
+                } else if let dpi = telemetry?.dpi {
+                    DPIStageStrip(device: device, dpi: dpi, manager: manager)
+                }
+                Divider()
+                HStack {
+                    Label("回报率配置", systemImage: "waveform.path").font(.headline)
+                        .help("设备配置值，非实测输入频率")
+                    Spacer()
+                    if let reading = polling {
+                        Text(reading.readAt.formatted(date: .omitted, time: .standard))
+                            .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                            .help((reading.issue == nil ? "取得于 " : "尝试于 ") + reading.readAt.formatted())
+                    }
+                    if let hertz = polling?.configuredHertz {
+                        Text(String(hertz) + " Hz").font(.headline).monospacedDigit()
+                    }
+                    if PollingRateReadService.canRead(device) {
+                        Button(action: onReadPolling) {
+                            if isReadingPolling {
+                                Text("读取中…")
+                            } else if polling?.configuredHertz != nil {
+                                Image(systemName: "arrow.clockwise")
+                            } else {
+                                Text(polling?.issue == nil ? "读取回报率" : "重试回报率")
+                            }
+                        }
+                        .accessibilityLabel("读取回报率").help("单独读取回报率配置")
+                        .disabled(isReadingPolling || pollingDisabled)
+                    } else {
+                        SmallBadge(title: "不可用")
+                    }
+                }
+                if let manager, PollingRateReadService.canRead(device) {
+                    PollingRateEditorView(device: device, manager: manager)
+                }
+                if let issue = polling?.issue {
+                    HStack {
+                        if let kind = issue.kind { SmallBadge(title: kind.title, color: .orange) }
+                        Text(issue.message).font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The overview and performance page share one stage selector. A click can
+/// only prepare a review for the same attachment and complete DPI table.
+struct DPIStageStrip: View {
+    let device: DeviceInfo
+    let dpi: MouseDPIState
+    let manager: DeviceManager?
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let connection = manager?.manualReadConnection(for: device)
+        let theme = RazerTheme(scheme: scheme)
+        HStack(spacing: 8) {
+            ForEach(dpi.stages.indices, id: \.self) { index in
+                let stage = dpi.stages[index]
+                let selected = dpi.activeStage == index + 1
+                Button {
+                    guard !selected, let manager, let connection else { return }
+                    Task { @MainActor in
+                        await manager.prepareDPIStageSwitch(for: device, connection: connection, baseline: dpi, stage: index + 1)
+                    }
+                } label: {
+                    VStack(spacing: 5) {
+                        HStack(spacing: 4) {
+                            if selected { Image(systemName: "checkmark").fontWeight(.bold) }
+                            Text("\(index + 1) 档")
+                        }.font(.caption).foregroundStyle(selected ? theme.accent : Color.secondary)
+                        Text(stage.x == stage.y ? String(stage.x) : String(stage.x) + " / " + String(stage.y))
+                            .font(.system(size: 14, weight: .semibold, design: .rounded))
+                            .monospacedDigit().lineLimit(1).minimumScaleFactor(0.68)
+                    }
+                    .frame(maxWidth: .infinity).padding(.vertical, 8).padding(.horizontal, 5)
+                    .background(selected ? theme.selected : theme.elevated, in: RoundedRectangle(cornerRadius: 9))
+                    .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(selected ? theme.accent : theme.line) }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(selected ? theme.accent : Color.primary)
+                .allowsHitTesting(!selected)
+                .disabled(connection == nil || manager?.isDeviceBusy(device.id) == true)
+                .accessibilityLabel("第 \(index + 1) 档，X \(stage.x) / Y \(stage.y) DPI")
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .help(selected ? "当前档位" : "切换到第 \(index + 1) 档，确认后应用")
             }
         }
     }

@@ -283,6 +283,9 @@ public final class DeviceManager: ObservableObject {
         }
         mouseReadouts[deviceID] = result
         mouseReadingInterfaces[deviceID] = currentInterface
+        if result.dpi != nil, !result.issues.contains(where: { $0.field == "dpi" || $0.field == "interface" }) {
+            dpiErrors.removeValue(forKey: deviceID)
+        }
         if !dpiOnly {
             publishBattery(device, ticket: ticket, percent: result.batteryPercent, at: result.readAt, source: .device,
                 issue: result.issues.first { $0.field == "battery" || $0.field == "interface" })
@@ -697,7 +700,18 @@ public final class DeviceManager: ObservableObject {
         }
     }
 
-    public func prepareDPIStageSwitch(for deviceID: String, baseline: MouseDPIState, stage: Int) async {
+    /// A queued stage click must still refer to the same attachment and the table shown on screen.
+    public func prepareDPIStageSwitch(for device: DeviceInfo, connection: UUID, baseline: MouseDPIState, stage: Int) async {
+        guard !Task.isCancelled, manualReadConnection(for: device) == connection,
+              !isDeviceBusy(device.id), MouseReadService.canRead(device),
+              stage > 0, stage <= baseline.stages.count, stage != baseline.activeStage,
+              let sample = mouseReadouts[device.id], sample.dpi == baseline,
+              sample.interfaceID == ViperV4Adapter.controlInterface(in: device)?.id,
+              !sample.issues.contains(where: { $0.field == "dpi" || $0.field == "interface" }) else { return }
+        await prepareDPIStageSwitch(for: device.id, baseline: baseline, stage: stage)
+    }
+
+    func prepareDPIStageSwitch(for deviceID: String, baseline: MouseDPIState, stage: Int) async {
         await prepareDPIChange(for: deviceID) { [dpiController] device in
             try await dpiController.prepareStageSwitch(device, baseline: baseline, stage: stage)
         }
@@ -773,7 +787,14 @@ public final class DeviceManager: ObservableObject {
         }
     }
 
-    public func cancelDPIChange(for deviceID: String) {
+    public func expireDPIChange(for deviceID: String, planID: UUID) {
+        guard let plan = pendingDPIChanges[deviceID], plan.id == planID, plan.remainingValidity == .zero else { return }
+        cancelDPIChange(for: deviceID, planID: planID)
+        dpiErrors[deviceID] = "确认已过期，请重新选择。"
+    }
+
+    public func cancelDPIChange(for deviceID: String, planID: UUID? = nil) {
+        if let planID, pendingDPIChanges[deviceID]?.id != planID { return }
         pendingDPIChanges.removeValue(forKey: deviceID)?.invalidate()
         if operations.activeOperation(for: deviceID) == .dpiPrepare {
             operations.cancelActive(for: deviceID)
@@ -871,6 +892,20 @@ public final class DeviceManager: ObservableObject {
         syncOperationActivity()
     }
 
+    public func preparePollingChange(for device: DeviceInfo, connection: UUID, current: Int, hertz: Int) async {
+        guard !Task.isCancelled, manualReadConnection(for: device) == connection,
+              let sample = pollingReadouts[device.id], sample.configuredHertz == current, sample.issue == nil,
+              sample.interfaceID == PollingRateReadService.controlInterface(in: device)?.id, current != hertz,
+              PollingRateControlService.supportedRates(for: device).contains(hertz) else { return }
+        guard let plan = await makePollingPlan(for: device.id, hertz: hertz) else { return }
+        if plan.before != current || manualReadConnection(for: device) != connection {
+            cancelPollingChange(for: device.id, planID: plan.id)
+            if manualReadConnection(for: device) == connection {
+                pollingWriteErrors[device.id] = "回报率已变化，请核对后重新选择。"
+            }
+        }
+    }
+
     public func preparePollingChange(for deviceID: String, hertz: Int) async {
         _ = await makePollingPlan(for: deviceID, hertz: hertz)
     }
@@ -909,7 +944,14 @@ public final class DeviceManager: ObservableObject {
         }
     }
 
-    public func cancelPollingChange(for deviceID: String) {
+    public func expirePollingChange(for deviceID: String, planID: UUID) {
+        guard let plan = pendingPollingChanges[deviceID], plan.id == planID, plan.remainingValidity == .zero else { return }
+        cancelPollingChange(for: deviceID, planID: planID)
+        pollingWriteErrors[deviceID] = "确认已过期，请重新选择。"
+    }
+
+    public func cancelPollingChange(for deviceID: String, planID: UUID? = nil) {
+        if let planID, pendingPollingChanges[deviceID]?.id != planID { return }
         pendingPollingChanges.removeValue(forKey: deviceID)?.invalidate()
         if operations.activeOperation(for: deviceID) == .pollingPrepare {
             operations.cancelActive(for: deviceID)

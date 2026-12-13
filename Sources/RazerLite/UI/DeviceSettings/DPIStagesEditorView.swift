@@ -18,13 +18,14 @@ struct DPIStagesEditorView: View {
     private var latest: MouseDPIState? { manager.mouseReadouts[device.id]?.dpi }
 
     var body: some View {
+        let connection = manager.manualReadConnection(for: device)
         DisclosureGroup("编辑全部档位", isExpanded: $editor.expanded) {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 9) {
                 HStack {
-                    Text(latest == nil ? "请先读取状态。" : "保留档位数量和当前档位。")
+                    Text(latest == nil ? "请先读取 DPI" : "保留当前档位")
                         .font(.system(size: 11)).foregroundStyle(.secondary)
                     Spacer()
-                    Button("重新载入设备值") {
+                    Button("重新载入全部") {
                         if let latest { editor.draft.reload(latest) }
                     }.disabled(busy || latest == nil)
                         .help("以当前读数替换所有档位的草稿")
@@ -58,13 +59,18 @@ struct DPIStagesEditorView: View {
                         Text(message).font(.system(size: 11)).foregroundStyle(.orange)
                     }
                     HStack {
-                        Text("修改值步进 50；未修改的原值完整保留。")
+                        Text("未改动的数值原样保留")
                             .font(.system(size: 10)).foregroundStyle(.secondary)
                         Spacer()
                         Button("检查档位变更…") {
-                            guard let changes = editor.draft.changes(for: latest) else { return }
-                            Task { await manager.prepareDPIStages(for: device.id, baseline: baseline, changes: changes) }
-                        }.disabled(busy || editor.draft.changes(for: latest) == nil)
+                            guard let connection, let changes = editor.draft.changes(for: latest) else { return }
+                            Task { @MainActor in
+                                guard manager.manualReadConnection(for: device) == connection,
+                                      manager.mouseReadouts[device.id]?.dpi == baseline,
+                                      !manager.isDeviceBusy(device.id) else { return }
+                                await manager.prepareDPIStages(for: device.id, baseline: baseline, changes: changes)
+                            }
+                        }.disabled(busy || connection == nil || editor.draft.changes(for: latest) == nil)
                     }
                 }
             }.padding(.top, 12)

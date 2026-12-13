@@ -148,6 +148,20 @@ extension DeviceManager {
         await readSettings(at: destination, onlyMissing: false)
     }
 
+    /// The combined button is for a fresh lighting page only. Never replace a
+    /// reading (or a local draft based on one) that appeared after this click.
+    public func canReadInitialLighting(at destination: ProfileDestination) -> Bool {
+        let device = destination.device
+        return huntsmanConnection(for: device) == destination.connection
+            && keyboardBrightnessReadouts[device.id] == nil && huntsmanEffectReadouts[device.id] == nil
+            && brightnessWriteResults[device.id] == nil && effectWriteResults[device.id] == nil
+    }
+
+    public func readInitialLighting(at destination: ProfileDestination) async {
+        guard canReadInitialLighting(at: destination) else { return }
+        await refreshProfileReadings(at: destination)
+    }
+
     /// A comparison row can request its own baseline without touching the other setting.
     public func refreshLightingProfileField(_ setting: ProfileSetting, at destination: ProfileDestination) async {
         let device = destination.device

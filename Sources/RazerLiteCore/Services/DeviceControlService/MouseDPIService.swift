@@ -22,7 +22,8 @@ public struct MouseDPIPlan: Identifiable, Sendable {
     public var changedStages: [Int] {
         before.stages.indices.filter { before.stages[$0] != after.stages[$0] }.map { $0 + 1 }
     }
-    var isUsable: Bool { permit.isUsable && issuedAt.duration(to: .now) < .seconds(60) }
+    public var remainingValidity: Duration { max(.zero, ContinuousClock.now.duration(to: issuedAt.advanced(by: .seconds(60)))) }
+    var isUsable: Bool { permit.isUsable && remainingValidity > .zero }
     func invalidate() { permit.invalidate() }
 }
 

@@ -21,26 +21,46 @@ struct KeyboardLightingPanel: View {
     private var isReading: Bool { manager.readingKeyboardBrightnessIDs.contains(device.id) }
 
     var body: some View {
+        let connection = manager.manualReadConnection(for: device)
         SurfaceCard {
-            VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 14) {
                     Image(systemName: "sun.max")
-                        .font(.system(size: 25, weight: .light)).foregroundStyle(theme.accent)
-                        .frame(width: 50, height: 50)
-                        .background(theme.selected, in: RoundedRectangle(cornerRadius: 12))
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text("灯光亮度").font(.system(size: 14, weight: .medium))
-                        Text(target != nil ? "正在应用…" : isReading ? "正在读取…" : currentPercent == nil ? "等待读取" : "拖动即可调整")
-                            .font(.system(size: 11)).foregroundStyle(.secondary)
+                        .font(.system(size: 19)).foregroundStyle(theme.accent)
+                    HStack(spacing: 10) {
+                        Text("亮度").font(.headline)
+                        if target != nil || isReading || currentPercent != nil {
+                            Text(target != nil ? "应用中…" : isReading ? "读取中…" : "拖动即应用")
+                                .font(.system(size: 11)).foregroundStyle(.secondary)
+                        }
                     }
                     Spacer()
-                    Text(displayed.map { "\(Int($0))%" } ?? "—")
-                        .font(.system(size: 32, weight: .light, design: .rounded)).monospacedDigit()
-                }
+                    if let displayed {
+                        Text("\(Int(displayed))%").font(.headline).monospacedDigit()
+                        Button("关闭灯光") {
+                            guard let connection, manager.manualReadConnection(for: device) == connection else { return }
+                            manager.setKeyboardBrightness(for: device.id, percent: 0)
+                        }.disabled(busy || displayed == 0)
+                    }
+                    Button {
+                        Task {
+                            guard let connection, manager.manualReadConnection(for: device) == connection else { return }
+                            await manager.readKeyboardBrightness(for: device.id)
+                        }
+                    } label: {
+                        if displayed == nil { Text(reading == nil ? "读取亮度" : "重试亮度") }
+                        else { Image(systemName: "arrow.clockwise") }
+                    }
+                    .disabled(manager.isSuspended || manager.isDeviceBusy(device.id))
+                    .help("重新读取设备亮度").accessibilityLabel("刷新亮度")
+                    Image(systemName: "info.circle").foregroundStyle(.secondary)
+                        .help("修改会直接应用，可能保存到设备。连续拖动会合并请求；停止后读回确认最终值。")
+                }.font(.callout)
                 if let displayed {
                     HStack(spacing: 12) {
                         Image(systemName: "sun.min").foregroundStyle(.secondary)
                         Slider(value: Binding(get: { self.displayed ?? displayed }, set: { value in
+                            guard let connection, manager.manualReadConnection(for: device) == connection else { return }
                             manager.setKeyboardBrightness(for: device.id, percent: Int(value.rounded()))
                         }), in: 0...100)
                         .tint(theme.accent).disabled(busy)
@@ -49,23 +69,6 @@ struct KeyboardLightingPanel: View {
                         Image(systemName: "sun.max").foregroundStyle(.secondary)
                     }.font(.system(size: 13))
                 }
-                HStack {
-                    Button("关闭灯光") {
-                        manager.setKeyboardBrightness(for: device.id, percent: 0)
-                    }.disabled(busy || displayed == nil || displayed == 0)
-                    Spacer()
-                    Button {
-                        Task {
-                            guard manager.devices.contains(device), ReclusaBrightnessReadService.canRead(device) else { return }
-                            await manager.readKeyboardBrightness(for: device.id)
-                        }
-                    } label: { Image(systemName: "arrow.clockwise") }
-                    .buttonStyle(.plain).foregroundStyle(.secondary)
-                    .disabled(manager.isSuspended || manager.isDeviceBusy(device.id))
-                    .help("重新读取设备亮度").accessibilityLabel("刷新亮度")
-                    Image(systemName: "info.circle").foregroundStyle(.secondary)
-                        .help("修改会直接应用，可能保存到设备。连续拖动会合并请求；停止后读回确认最终值。")
-                }.font(.system(size: 11))
                 feedback
             }
         }
@@ -74,13 +77,9 @@ struct KeyboardLightingPanel: View {
                 if let previous = draft.deviceID { manager.cancelLiveBrightness(for: previous) }
                 draft.deviceID = device.id
             }
-
         }
         .onDisappear {
             if let id = draft.deviceID { manager.cancelLiveBrightness(for: id) }
-        }
-        if let guide = ReclusaShortcutGuide(for: device) {
-            ReclusaShortcutsCard(guide: guide).id(device.id)
         }
     }
 

@@ -29,95 +29,94 @@ struct DPIEditorView: View {
     }
 
     var body: some View {
+        let connection = manager.manualReadConnection(for: device)
         SurfaceCard {
-            VStack(alignment: .leading, spacing: 18) {
-                HStack {
-                    Label("DPI 设置", systemImage: "slider.horizontal.3").font(.system(size: 13, weight: .medium))
-                    Spacer()
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 10) {
+                    Label("调整 DPI", systemImage: "slider.horizontal.3").font(.headline)
                     SmallBadge(title: badge, color: verified ? RazerTheme(scheme: scheme).accent : .secondary)
+                    Spacer()
+                    Toggle("联动 X/Y", isOn: Binding(get: { editor.draft.input.axesLinked }, set: { editor.draft.input.setLinked($0) }))
+                        .toggleStyle(.checkbox).font(.callout).disabled(busy)
+                        .help("开启时将 Y 设为 X，仅修改草稿。")
                 }
                 if let selectedProfile, let x = selectedProfile.x, let y = selectedProfile.y {
                     HStack(spacing: 8) {
-                        Image(systemName: "rectangle.stack.fill").font(.system(size: 11)).foregroundStyle(RazerTheme(scheme: scheme).accent)
-                        Text("本地档案「\(selectedProfile.name)」· \(matchesProfile(selectedProfile) ? "编辑器目标一致" : "目标已修改") · X \(x) / Y \(y) DPI")
-                            .font(.system(size: 10)).foregroundStyle(.secondary)
+                        Image(systemName: "rectangle.stack.fill").foregroundStyle(RazerTheme(scheme: scheme).accent)
+                        Text("\(selectedProfile.name) · X \(x) / Y \(y) DPI")
+                        if !matchesProfile(selectedProfile) { Text("已修改").foregroundStyle(.orange) }
                         Spacer(minLength: 0)
-                        Button("重新载入") { load(selectedProfile) }.font(.system(size: 10)).disabled(busy)
+                        Button("重新载入") { load(selectedProfile) }.disabled(busy)
                     }
-                    .padding(.horizontal, 10).padding(.vertical, 8)
+                    .font(.caption).foregroundStyle(.secondary)
+                    .padding(.horizontal, 10).padding(.vertical, 6)
                     .background(RazerTheme(scheme: scheme).accent.opacity(0.055), in: RoundedRectangle(cornerRadius: 8))
                 }
-                HStack {
-                    Toggle("联动 X/Y", isOn: Binding(get: { editor.draft.input.axesLinked }, set: { editor.draft.input.setLinked($0) }))
-                        .toggleStyle(.checkbox).font(.system(size: 11))
-                        .help("开启时将 Y 设为 X，之后编辑任一轴同步两轴；仅修改草稿。")
-                    Spacer()
+                HStack(spacing: 12) {
+                    axisField(editor.draft.input.axesLinked ? "DPI" : "X", text: Binding(
+                        get: { editor.draft.input.x }, set: { editor.draft.input.editX($0) }))
+                    if !editor.draft.input.axesLinked {
+                        axisField("Y", text: Binding(
+                            get: { editor.draft.input.y }, set: { editor.draft.input.editY($0) }))
+                    }
+                    Spacer(minLength: 0)
                     Button("载入当前值") {
                         guard let latest else { return }
                         editor.draft.loadCurrent(latest)
-                    }.disabled(current == nil).font(.system(size: 11))
-                        .help("载入已读取的当前档位，不发送设备查询；替换当前输入。")
-                }.disabled(busy)
-                HStack(spacing: 18) {
-                    axisField("X 轴 DPI", text: Binding(get: { editor.draft.input.x }, set: { editor.draft.input.editX($0) }))
-                    axisField("Y 轴 DPI", text: Binding(get: { editor.draft.input.y }, set: { editor.draft.input.editY($0) }))
-                    Spacer(minLength: 0)
-                    Button(busy ? "正在处理…" : "检查变更…") {
-                        guard let latest, let change = editor.draft.change(for: latest) else { return }
-                        Task { await manager.prepareDPIStages(for: device.id, baseline: latest, changes: [change]) }
-                    }.disabled(busy || editor.draft.change(for: latest) == nil).controlSize(.large)
+                    }.disabled(current == nil)
+                        .help("以已读取的当前档位替换草稿")
+                    Button("检查变更…") {
+                        guard let connection, let latest, let change = editor.draft.change(for: latest) else { return }
+                        Task { @MainActor in
+                            guard manager.manualReadConnection(for: device) == connection,
+                                  manager.mouseReadouts[device.id]?.dpi == latest, !busy else { return }
+                            await manager.prepareDPIStages(for: device.id, baseline: latest, changes: [change])
+                        }
+                    }.disabled(connection == nil || editor.draft.change(for: latest) == nil)
                 }.disabled(busy)
                 if stale, let latest {
                     HStack {
-                        Label("设备档位已变化，草稿尚未应用。", systemImage: "arrow.clockwise")
+                        Label("档位已变化，草稿未应用。", systemImage: "arrow.clockwise")
                             .foregroundStyle(.orange)
                         Spacer()
                         Button("保留草稿编辑第 \(latest.activeStage) 档") {
                             editor.draft.keepInput(for: latest)
                         }.disabled(busy)
-                    }.font(.system(size: 11))
-                } else if latest == nil && !busy {
-                    Text("点击上方「刷新 DPI」获取当前档位。").font(.system(size: 11)).foregroundStyle(.secondary)
+                    }.font(.callout)
                 } else if let message = editor.draft.input.validationMessage(preserving: current) {
-                    Text(message).font(.system(size: 11)).foregroundStyle(.orange)
+                    Text(message).font(.callout).foregroundStyle(.orange)
                 }
-                Text("100–50,000 DPI · 步进 50")
-                    .font(.system(size: 10)).foregroundStyle(.tertiary)
-                    .help("设备原值可能不符合输入步进，不会自动取整")
-                Label("会提交全部档位，可能保存到设备。", systemImage: "exclamationmark.circle")
-                    .font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                Divider()
+                HStack {
+                    Text("100–50,000 DPI · 步进 50")
+                        .help("保留设备原值，不自动取整")
+                    Spacer()
+                    Label("提交全部档位，可能保存到设备", systemImage: "exclamationmark.circle")
+                }.font(.caption).foregroundStyle(.secondary)
                 DPIStagesEditorView(device: device, manager: manager, busy: busy, editor: stages)
                 if let error = manager.dpiErrors[device.id] {
-                    Text(error).font(.system(size: 11)).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                    Text(error).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
                 }
-                if let result, result.outcome != .verified || verified {
+                if let result, result.outcome != .verified || verified,
+                   (manager.mouseReadouts[device.id]?.readAt ?? .distantPast) <= result.completedAt {
                     Label(result.message, systemImage: result.outcome == .verified ? "checkmark.circle" : "exclamationmark.triangle")
-                        .font(.system(size: 11)).foregroundStyle(result.outcome == .verified ? RazerTheme(scheme: scheme).accent : .orange)
+                        .font(.callout).foregroundStyle(result.outcome == .verified ? RazerTheme(scheme: scheme).accent : .orange)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
-        .sheet(item: Binding(get: { manager.pendingDPIChanges[device.id] }, set: { value in
-            if value == nil { manager.cancelDPIChange(for: device.id) }
-        })) { plan in
-            DPIConfirmationView(plan: plan, suffix: DeviceDashboard.suffix(for: device, in: manager.physicalDevices),
-                                isSimulation: manager.isSimulation, onCancel: { manager.cancelDPIChange(for: device.id) }, onConfirm: {
-                Task { await manager.confirmDPIChange(for: device.id, planID: plan.id) }
-            })
-        }
+        .modifier(DPIReviewPresenter(device: device, manager: manager))
         .onAppear { synchronizeSelectedProfile() }
         .onChange(of: latest) { editor.draft.synchronizeDevice($0) }
         .onChange(of: selectedProfile?.id) { _ in synchronizeSelectedProfile() }
         .onChange(of: profileLoadRequest?.id) { _ in synchronizeSelectedProfile() }
-        .onDisappear { manager.cancelDPIChange(for: device.id) }
     }
 
     private func axisField(_ title: String, text: Binding<String>) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(.system(size: 10)).foregroundStyle(.secondary)
-            TextField("输入目标 DPI", text: text).textFieldStyle(.roundedBorder)
-                .accessibilityLabel(title).frame(width: 135)
+        HStack(spacing: 6) {
+            Text(title).font(.callout).foregroundStyle(.secondary)
+            TextField("DPI", text: text).textFieldStyle(.roundedBorder)
+                .accessibilityLabel(title == "DPI" ? "联动 X 和 Y 轴 DPI" : "\(title) 轴 DPI")
+                .frame(minWidth: 68, maxWidth: editor.draft.input.axesLinked ? 134 : 92)
         }
     }
 

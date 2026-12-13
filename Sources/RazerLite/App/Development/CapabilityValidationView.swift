@@ -88,6 +88,7 @@ struct CapabilityValidationView: View {
                 try await validateBatteryDashboard(in: directory)
                 try await validateProfiles(in: directory)
                 try await validateLightingProfiles(in: directory)
+                try await validateQuickControls(in: directory)
                 try Data("Capabilities, Viper receiver states and side buttons, Reclusa shortcuts, Huntsman brightness and effect review and readback, battery dashboard, offline lighting presets, profile library, backup/recovery, previews and confirmation rendered with synthetic services only. Connection-check JSON is included. Native scrolling, disclosure, toolbar, menu and export interactions require separate verification.\n".utf8)
                     .write(to: directory.appendingPathComponent("success.txt"))
             } catch {
@@ -348,6 +349,98 @@ struct CapabilityValidationView: View {
         guard preview.current == .damaged, let saved = try damaged.restore(preview),
               try Data(contentsOf: saved) == original, damaged.profiles.first?.id == item.id,
               damaged.canModify else { throw CocoaError(.coderInvalidValue) }
+    }
+
+    @MainActor private func validateQuickControls(in directory: URL) async throws {
+        let manager = session.manager
+        guard manager.isSimulation else { throw CocoaError(.coderInvalidValue) }
+        func pages(_ device: DeviceInfo, _ page: DevicePage, _ slug: String) throws {
+            let state = DeviceDetailState()
+            state.page = page
+            for (name, scheme, width) in [("light", ColorScheme.light, CGFloat(698)), ("dark", .dark, 612)] {
+                let view = VStack(alignment: .leading, spacing: 14) {
+                    Label("离线模拟", systemImage: "testtube.2").font(.caption).foregroundStyle(.orange)
+                    DevicePageContent(device: device, logs: [], state: state,
+                        telemetry: manager.mouseReadouts[device.id], polling: manager.pollingReadouts[device.id],
+                        charging: manager.chargingReadouts[device.id], dpiManager: manager, profiles: session.profiles)
+                }.padding(24).frame(width: width).background(RazerTheme(scheme: scheme).canvas)
+                    .environment(\.colorScheme, scheme).tint(RazerTheme(scheme: scheme).accent)
+                try renderNative(view, scheme: scheme, at: directory.appendingPathComponent("\(slug)-\(name).png"))
+            }
+        }
+        await session.load(.mixedBrands)
+        guard let keyboard = manager.physicalDevices.first(where: { $0.productID == 0x02D8 }),
+              let destination = manager.profileDestination(for: keyboard) else { throw CocoaError(.coderInvalidValue) }
+        let start = await session.operationLog
+        try renderDashboard("mixed", in: directory)
+        try pages(keyboard, .overview, "quick-lighting")
+        guard await session.operationLog == start else { throw CocoaError(.coderInvalidValue) }
+        await manager.readInitialLighting(at: destination)
+        try pages(keyboard, .overview, "quick-lighting-read")
+        let selection = EffectSelection(.solid(.init(red: 10, green: 200, blue: 250)))
+        for (id, tag) in [(1, "color"), (4, "wave")] {
+            selection.id = UInt8(id)
+            let sample = KeyboardPreview(preview: .init(effect: selection.target, percent: 90))
+                .frame(width: 564).environment(\.colorScheme, .dark)
+            try renderNative(sample, scheme: .dark, at: directory.appendingPathComponent("preview-\(tag).png"))
+        }
+        guard await session.operationLog == start + ["brightness:\(keyboard.id)", "effect:\(keyboard.id)"] else {
+            throw CocoaError(.coderInvalidValue)
+        }
+        await session.load(.desktop)
+        guard let reclusa = manager.physicalDevices.first(where: { $0.productID == 0x02F5 }) else {
+            throw CocoaError(.coderInvalidValue)
+        }
+        try pages(reclusa, .controls, "reclusa-settings")
+        try await validateLiveBrightnessOverview(reclusa)
+        await session.load(.mouse)
+        guard let mouse = manager.physicalDevices.first, let dpi = manager.mouseReadouts[mouse.id]?.dpi,
+              let connection = manager.manualReadConnection(for: mouse) else { throw CocoaError(.coderInvalidValue) }
+        let idle = await session.operationLog
+        try pages(mouse, .overview, "quick-dpi")
+        try pages(mouse, .controls, "performance")
+        try renderDashboard("viper", in: directory)
+        guard await session.operationLog == idle else { throw CocoaError(.coderInvalidValue) }
+        await manager.prepareDPIStageSwitch(for: mouse, connection: connection, baseline: dpi, stage: 2)
+        guard let plan = manager.pendingDPIChanges[mouse.id], plan.switchesStage, plan.changedStages.isEmpty,
+              await session.operationLog == idle + ["prepare-switch:\(mouse.id)"] else { throw CocoaError(.coderInvalidValue) }
+        manager.cancelDPIChange(for: mouse.id, planID: plan.id)
+        guard manager.pendingDPIChanges.isEmpty, manager.mouseReadouts[mouse.id]?.dpi == dpi else {
+            throw CocoaError(.coderInvalidValue)
+        }
+        for scenario in [OfflineScenario.unread, .timeout] {
+            await session.load(scenario)
+            guard let pointer = manager.physicalDevices.first else { throw CocoaError(.coderInvalidValue) }
+            try pages(pointer, .controls, "performance-\(scenario.rawValue)")
+        }
+    }
+
+    // Mount the actual overview. During submission the old reading disappears,
+    // but the slider must remain mounted or its onDisappear will cancel the drag.
+    @MainActor private func validateLiveBrightnessOverview(_ keyboard: DeviceInfo) async throws {
+        let manager = session.manager
+        guard manager.isSimulation, keyboard.productID == 0x02F5,
+              manager.keyboardBrightnessReadouts[keyboard.id]?.percent != nil else {
+            throw CocoaError(.coderInvalidValue)
+        }
+        let route = DeviceDetailView(device: keyboard, manager: manager, profiles: session.profiles,
+                                     workspace: AppWorkspace())
+        let host = NSHostingView(rootView: route.frame(width: 730, height: 600))
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = host
+        defer { window.contentView = nil }
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(80))
+        manager.setKeyboardBrightness(for: keyboard.id, percent: 42)
+        manager.setKeyboardBrightness(for: keyboard.id, percent: 55)
+        for _ in 0..<80 where manager.isDeviceBusy(keyboard.id) {
+            try await Task.sleep(for: .milliseconds(20))
+            host.layoutSubtreeIfNeeded()
+        }
+        guard manager.keyboardBrightnessReadouts[keyboard.id]?.percent == 55,
+              manager.brightnessWriteResults[keyboard.id]?.outcome == .verified,
+              manager.liveBrightnessTargets[keyboard.id] == nil else { throw CocoaError(.coderInvalidValue) }
     }
 
     @MainActor private func validateBatteryDashboard(in directory: URL) async throws {

@@ -31,26 +31,29 @@ struct HuntsmanEffectPanel: View {
         let reviewing = draft.review
         let loading = activity.reading.contains("effect")
         SurfaceCard {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(spacing: 12) {
-                    Image(systemName: "paintpalette").font(.system(size: 23, weight: .light))
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 10) {
+                    Image(systemName: "paintpalette").font(.system(size: 19, weight: .regular))
                         .foregroundStyle(RazerTheme(scheme: scheme).accent).accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 5) {
-                        HStack(spacing: 8) {
-                            Text("背光灯效").font(.headline)
-                            SmallBadge(title: "设置待实测")
-                        }
-                        Text("配置 1 · RGB").font(.caption).foregroundStyle(.secondary)
-                    }
+                    Text("灯效").font(.headline)
                     Spacer(minLength: 4)
                     if let reading, reading.hasValue, let effect = reading.effect {
-                        EffectLabel(effect: effect).help("读取于 \(reading.readAt.formatted(date: .abbreviated, time: .standard))")
+                        EffectLabel(effect: effect)
+                            .help("配置 1 · 读取于 \(reading.readAt.formatted(date: .abbreviated, time: .standard))")
+                            .accessibilityLabel("已读取灯效，\(effect.description)")
                     }
-                    Button(loading ? "读取中…" : reading == nil ? "读取灯效" : "重新读取") {
+                    Button {
                         guard !busy else { return }
                         draft.notice = nil
                         draft.read = Task { await manager.readHuntsmanEffect(for: device, connection: connection) }
+                    } label: {
+                        if reading?.hasValue == true && !loading {
+                            Image(systemName: "arrow.clockwise").accessibilityLabel("重新读取灯效")
+                        } else {
+                            Text(loading ? "读取中…" : reading == nil ? "读取灯效" : "重试")
+                        }
                     }.disabled(busy).fixedSize()
+                        .help("读取配置 1 的灯效，重置当前预览。")
                 }
                 if let reading {
                     if reading.canReview, let effect = reading.effect {
@@ -64,11 +67,11 @@ struct HuntsmanEffectPanel: View {
                             draft.notice = draft.review == nil ? "设备状态已变化，请重新读取。" : nil
                         }.id(reading.readAt).disabled(busy)
                     } else {
-                        Text(reading.issue?.message ?? "当前灯效参数尚未验证，仅可查看。")
+                        Text(reading.issue?.message ?? "未验证的灯效，仅可查看。")
                             .font(.callout).foregroundStyle(.secondary)
                     }
                     if let ids = reading.supported {
-                        DisclosureGroup("设备报告的灯效 · \(ids.count)") {
+                        DisclosureGroup("设备灯效清单 · \(ids.count)") {
                             Text(ids.map { HuntsmanEffect.title(for: $0) }.joined(separator: "  ·  "))
                                 .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 5)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -76,7 +79,7 @@ struct HuntsmanEffectPanel: View {
                     }
                 }
                 if activity.effectWriteBusy {
-                    Label("正在核对配置与应用结果…", systemImage: "arrow.triangle.2.circlepath").font(.callout)
+                    Label("正在核对灯效…", systemImage: "arrow.triangle.2.circlepath").font(.callout)
                 } else if let notice = draft.notice {
                     Text(notice).font(.callout).foregroundStyle(.secondary)
                 } else if let result = manager.effectWriteResults[device.id] {
@@ -90,7 +93,7 @@ struct HuntsmanEffectPanel: View {
                 try profiles.create(name: value.name, target: value.target,
                                     brightnessPercent: value.brightnessPercent, effect: value.effect)
                 draft.preset = nil
-                draft.notice = "已存入本地档案「\(value.name)」。"
+                draft.notice = "已保存「\(value.name)」。"
             }
         }
         .sheet(item: Binding(get: { draft.review }, set: { value in
@@ -170,18 +173,32 @@ private struct EffectEditor: View {
         let choices = (reading.supported ?? []).filter { (1...4).contains($0) }.sorted()
         VStack(alignment: .leading, spacing: 12) {
             EffectModePicker(selection: selection, choices: choices)
-            HStack(spacing: 10) {
-                EffectParameters(selection: selection)
-                Spacer(minLength: 5)
-                Button("存为预设…") {
-                    if let effect = selection.target { save(effect) }
-                }.disabled(!canSave || selection.target == nil)
-                    .help("将当前选择保存到本地，不更改键盘。")
-                Button("检查变更…") {
-                    if let target = selection.target, reading.allows(target) { review(target) }
-                }.disabled(selection.target.map { reading.allows($0) } != true)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    EffectParameters(selection: selection)
+                    Spacer(minLength: 0)
+                    actions
+                }
+                VStack(alignment: .leading, spacing: 10) {
+                    EffectParameters(selection: selection)
+                    actions.frame(maxWidth: .infinity, alignment: .trailing)
+                }
             }
         }
+        .preference(key: LightingPreviewKey.self, value: LightingPreview(effect: selection.target))
+    }
+
+    private var actions: some View {
+        HStack(spacing: 10) {
+            Button("存为预设…") {
+                if let effect = selection.target { save(effect) }
+            }.disabled(!canSave || selection.target == nil)
+                .help("将当前选择保存到本地，不更改键盘。")
+            Button("检查变更…") {
+                if let target = selection.target, reading.allows(target) { review(target) }
+            }.buttonStyle(.borderedProminent)
+                .disabled(selection.target.map { reading.allows($0) } != true)
+        }.fixedSize()
     }
 }
 

@@ -11,7 +11,8 @@ public struct PollingRatePlan: Identifiable, Sendable {
     let issuedAt: ContinuousClock.Instant
     let route: PollingRateRoute
     let permit = DeviceWritePermit()
-    var isUsable: Bool { permit.isUsable && issuedAt.duration(to: .now) < .seconds(60) }
+    public var remainingValidity: Duration { max(.zero, ContinuousClock.now.duration(to: issuedAt.advanced(by: .seconds(60)))) }
+    var isUsable: Bool { permit.isUsable && remainingValidity > .zero }
     func invalidate() { permit.invalidate() }
 
     init(deviceID: String, deviceName: String, before: Int, after: Int, interface: HIDInterface,
@@ -36,6 +37,15 @@ public struct PollingRateWriteResult: Codable, Sendable {
     public let attemptedWrite: Bool
     public let readback: Int?
     public let message: String
+
+    /// A DPI submission invalidates the polling sample, even if the earlier
+    /// write is kept in diagnostics. Never present that success as current.
+    public func isRelevant(to reading: MousePollingReading?) -> Bool {
+        guard let reading else { return outcome != .verified }
+        guard reading.deviceID == deviceID, reading.interfaceID == interfaceID else { return false }
+        if outcome != .verified { return reading.readAt <= completedAt }
+        return reading.readAt == completedAt && reading.issue == nil && readback != nil && reading.configuredHertz == readback
+    }
 }
 
 public protocol PollingRateControlling: Sendable {

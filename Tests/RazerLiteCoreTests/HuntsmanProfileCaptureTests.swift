@@ -61,6 +61,30 @@ import Testing
         }
     }
 
+    @Test func leavingLightingDuringBrightnessSkipsEffect() async throws {
+        try await withSession { manager, _, reader, destination in
+            reader.duringRead = { withUnsafeCurrentTask { $0?.cancel() } }
+            let read = Task { @MainActor in await manager.readInitialLighting(at: destination) }
+            await read.value
+            #expect(reader.calls == ["brightness"])
+            #expect(manager.huntsmanEffectReadouts.isEmpty)
+            #expect(!manager.isDeviceBusy(destination.device.id))
+        }
+    }
+
+    @Test func initialLightingTimeoutDoesNotTriggerEffectOrSilentRetries() async throws {
+        try await withSession { manager, _, reader, destination in
+            reader.raw = nil
+            await manager.readInitialLighting(at: destination)
+            #expect(!manager.canReadInitialLighting(at: destination))
+            reader.raw = 153
+            await manager.readInitialLighting(at: destination)
+            #expect(reader.calls == ["brightness"] && manager.huntsmanEffectReadouts.isEmpty)
+            await manager.refreshLightingProfileField(.effect(.spectrum), at: destination)
+            #expect(reader.calls == ["brightness", "effect"])
+        }
+    }
+
     @Test func failureStopsTheChainAndIndependentRecoveryDoesNotReadUnrelatedFields() async throws {
         try await withSession { manager, service, reader, destination in
             reader.raw = nil

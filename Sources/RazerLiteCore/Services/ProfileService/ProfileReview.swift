@@ -25,10 +25,10 @@ public struct ProfileReview: Identifiable, Sendable {
     /// The controller also enforces expiry immediately before a submission.
     public var remainingValidity: Duration {
         switch change {
-        case .dpi(let plan): max(.zero, ContinuousClock.now.duration(to: plan.issuedAt.advanced(by: .seconds(60))))
+        case .dpi(let plan): plan.remainingValidity
         case .brightness(let plan): plan.remainingValidity
         case .effect(let plan): plan.remainingValidity
-        case .polling(let plan): max(.zero, ContinuousClock.now.duration(to: plan.issuedAt.advanced(by: .seconds(60))))
+        case .polling(let plan): plan.remainingValidity
         }
     }
 

@@ -22,7 +22,14 @@ struct MenuBarView: View {
                         openDeviceWindow()
                     }
                 }
-                Button("打开设备详情") {
+                if ViperSideButtonReadService.canRead(device) {
+                    Button("按键…") {
+                        guard manager.physicalDevices.contains(device) else { return }
+                        workspace.select(device, page: .buttons)
+                        openDeviceWindow()
+                    }
+                }
+                Button(device.hasHuntsmanShortcuts ? "灯光…" : "总览…") {
                     guard manager.physicalDevices.contains(device) else { return }
                     workspace.select(device)
                     openDeviceWindow()

@@ -5,19 +5,24 @@ struct DeviceArtwork: View {
     let keyboard: Bool
     var color: Color = RazerTheme.green
     var brightness: Double = 0.75
+    var rainbow = false
+    var straight = false
 
     var body: some View {
         ZStack {
-            Ellipse().fill(color.opacity(0.10 * brightness))
-                .frame(width: 220, height: 70).blur(radius: 24).offset(y: 42)
+            Ellipse().fill(RadialGradient(colors: [color.opacity(0.19 * brightness), .clear],
+                                          center: .center, startRadius: 8, endRadius: 112))
+                .frame(width: 238, height: 84).offset(y: 34)
             if keyboard {
-                KeyboardDrawing(color: color, brightness: brightness)
-                    .frame(width: 262, height: 102).rotationEffect(.degrees(-9))
+                KeyboardDrawing(color: color, brightness: brightness, rainbow: rainbow)
+                    .frame(width: straight ? 328 : 262, height: straight ? 118 : 102)
+                    .rotationEffect(.degrees(straight ? 0 : -8))
+                    .shadow(color: .black.opacity(0.32), radius: 6, y: 6)
             } else {
                 mouse.frame(width: 105, height: 162).rotationEffect(.degrees(-17))
             }
         }
-        .frame(width: 286, height: 184)
+        .frame(width: straight ? 348 : 286, height: straight ? 146 : 184)
         .accessibilityLabel(keyboard ? "键盘示意图" : "鼠标示意图")
     }
 
@@ -27,7 +32,15 @@ struct DeviceArtwork: View {
                 MouseShape()
                     .fill(LinearGradient(colors: [Color(white: 0.24), Color(white: 0.10)], startPoint: .topLeading, endPoint: .bottomTrailing))
                     .shadow(color: .black.opacity(0.22), radius: 12, x: 0, y: 14)
-                MouseShape().strokeBorder(Color.white.opacity(0.16), lineWidth: 1)
+                MouseShape().strokeBorder(Color.white.opacity(0.22), lineWidth: 1)
+                MouseShape().inset(by: 3).strokeBorder(Color.black.opacity(0.23), lineWidth: 1)
+                HStack {
+                    VStack(spacing: 3) {
+                        Capsule().fill(.black.opacity(0.85)).frame(width: 4, height: 17)
+                        Capsule().fill(.black.opacity(0.85)).frame(width: 4, height: 19)
+                    }.offset(x: 1, y: 54)
+                    Spacer()
+                }
                 Path { path in
                     path.move(to: CGPoint(x: geometry.size.width / 2, y: 4))
                     path.addLine(to: CGPoint(x: geometry.size.width / 2, y: 57))
@@ -41,8 +54,8 @@ struct DeviceArtwork: View {
                             ForEach(0..<4, id: \.self) { _ in Rectangle().fill(.black.opacity(0.3)).frame(width: 6, height: 1) }
                         }.offset(y: 23)
                     }
-                Image(systemName: "bolt.fill").font(.system(size: 19, weight: .light))
-                    .foregroundStyle(color.opacity(brightness * 0.7)).offset(y: 100)
+                Image(systemName: "chevron.up.2").font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(color.opacity(brightness * 0.8)).offset(y: 105)
             }
         }
     }
@@ -73,33 +86,45 @@ private struct MouseShape: InsettableShape {
 private struct KeyboardDrawing: View {
     let color: Color
     let brightness: Double
+    let rainbow: Bool
+
+    // Generic compact layout. Wider modifiers and staggered rows stay legible at card size.
+    private static let rows: [[CGFloat]] = [
+        Array(repeating: 1, count: 16),
+        Array(repeating: 1, count: 13) + [2, 1],
+        [1.5] + Array(repeating: 1, count: 12) + [1.5, 1],
+        [1.75] + Array(repeating: 1, count: 11) + [2.25, 1],
+        [2.25] + Array(repeating: 1, count: 10) + [1.75, 1, 1],
+        [1.25, 1.25, 1.25, 6.25, 1, 1, 1, 1, 1, 1]
+    ]
 
     var body: some View {
         Canvas { context, size in
             let chassis = CGRect(origin: .zero, size: size).insetBy(dx: 1, dy: 1)
-            let outline = Path(roundedRect: chassis, cornerRadius: 9)
-            var chassisContext = context
-            chassisContext.addFilter(.shadow(color: .black.opacity(0.2), radius: 8, x: 0, y: 9))
-            chassisContext.fill(outline, with: .linearGradient(Gradient(colors: [Color(white: 0.25), Color(white: 0.12)]), startPoint: .zero, endPoint: CGPoint(x: size.width, y: size.height)))
-            context.stroke(outline, with: .color(.white.opacity(0.16)), lineWidth: 1)
-            let width = (size.width - 25) / 16
-            let height = (size.height - 22) / 6
-            for row in 0..<6 {
-                for column in 0..<16 {
-                    if row == 5 && (4...9).contains(column) { continue }
-                    let key = CGRect(x: 8 + CGFloat(column) * width, y: 8 + CGFloat(row) * height,
-                                     width: row == 5 && column == 3 ? width * 7 - 3 : width - 3, height: height - 3)
-                    let path = Path(roundedRect: key, cornerRadius: 2)
-                    context.fill(path, with: .color(Color(white: 0.10)))
-                    let opacity = brightness * (0.18 + Double((row + column) % 4) * 0.11)
-                    context.stroke(path, with: .color(color.opacity(opacity)), lineWidth: 0.8)
-                    if row < 5 {
-                        let legend = Path(CGRect(x: key.minX + 3, y: key.minY + 3, width: 3, height: 1))
-                        context.fill(legend, with: .color(color.opacity(brightness * 0.65)))
-                    }
+            let outline = Path(roundedRect: chassis, cornerRadius: 8)
+            let light = max(0, min(1, brightness))
+            context.fill(outline, with: .linearGradient(Gradient(colors: [Color(white: 0.29), Color(white: 0.095)]),
+                         startPoint: .zero, endPoint: CGPoint(x: size.width, y: size.height)))
+            context.stroke(outline, with: .color(.white.opacity(0.21)), lineWidth: 1)
+            let w = (size.width - 14) / 16
+            let h = (size.height - 16) / 6
+            let caps = Gradient(colors: [Color(white: 0.20), Color(white: 0.106)])
+            for (row, widths) in Self.rows.enumerated() {
+                var x: CGFloat = 7
+                for width in widths {
+                    let rect = CGRect(x: x, y: 7 + CGFloat(row) * h + (row > 0 ? 2 : 0),
+                                      width: w * width, height: h).insetBy(dx: 1.15, dy: 1.15)
+                    let tint = rainbow ? Color(hue: Double(rect.midX / size.width) * 0.84, saturation: 0.82, brightness: 1) : color
+                    let key = Path(roundedRect: rect, cornerRadius: 2.6)
+                    context.stroke(key, with: .color(tint.opacity(light * 0.8)), lineWidth: 1.9)
+                    context.fill(key, with: .linearGradient(caps, startPoint: rect.origin,
+                                 endPoint: CGPoint(x: rect.minX, y: rect.maxY)))
+                    let legend = CGRect(x: rect.midX - (width > 3 ? 12 : 1.75), y: rect.midY - 1,
+                                        width: width > 3 ? 24 : 3.5, height: 1.9)
+                    context.fill(Path(roundedRect: legend, cornerRadius: 0.85), with: .color(tint.opacity(light)))
+                    x += w * width
                 }
             }
-        }
-        .allowsHitTesting(false)
+        }.allowsHitTesting(false)
     }
 }
