@@ -1,63 +1,218 @@
 import SwiftUI
 import RazerLiteCore
 
-/// Opening the overview never sends a query. Keep the hardware shortcuts available
-/// even if this connection cannot be verified or returns an unexpected response.
+/// Keep the state of each physical connection separate, even if a device ID is reused.
 struct HuntsmanBrightnessPanel: View {
     let device: DeviceInfo
     @ObservedObject var manager: DeviceManager
     let showInformation: () -> Void
-    @Environment(\.colorScheme) private var scheme
-
-    private var canRead: Bool {
-        manager.devices.contains(device) && KeyboardBrightnessReadService.canRead(device)
-    }
-    private var busy: Bool { manager.isSuspended || manager.isDeviceBusy(device.id) }
 
     var body: some View {
-        let available = canRead
-        let reading = available ? manager.keyboardBrightnessReadouts[device.id] : nil
-        let inProgress = manager.readingKeyboardBrightnessIDs.contains(device.id)
-        SurfaceCard {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 16) {
-                    Image(systemName: "sun.max")
-                        .font(.system(size: 23, weight: .light)).foregroundStyle(RazerTheme(scheme: scheme).accent)
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 8) {
-                            Text("灯光亮度").font(.headline)
-                            SmallBadge(title: available ? "只读" : "暂不可读")
-                        }
-                        Text(available ? "配置 1 · 背光亮度，实际灯光可能不同" : "USB 接口或版本未匹配，可查看下方快捷键")
-                            .font(.system(size: 11)).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    Spacer(minLength: 0)
-                    if available {
-                        if let reading, reading.hasValue, let percent = reading.percent {
-                            Text("\(percent)%")
-                                .font(.system(size: 22, weight: .medium, design: .rounded)).monospacedDigit()
-                                .help("读取于 \(reading.readAt.formatted(date: .abbreviated, time: .standard))")
-                        }
-                        Button(inProgress ? "读取中…" : reading == nil ? "读取亮度" : "重新读取") {
-                            Task {
-                                guard canRead, !busy else { return }
-                                await manager.readKeyboardBrightness(for: device.id)
-                            }
-                        }
-                        .disabled(busy).fixedSize()
-                        .help("仅查询配置 1 的背光亮度，不切换配置或调整灯光。")
-                    } else {
-                        Button("查看接口", action: showInformation).fixedSize()
-                    }
-                }
-                if let issue = reading?.issue {
-                    Label(issue.message, systemImage: "exclamationmark.circle")
-                        .font(.system(size: 11)).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+        if let connection = manager.huntsmanConnection(for: device) {
+            HuntsmanBrightnessEditor(device: device, manager: manager, connection: connection)
+                .id(connection)
+        } else {
+            SurfaceCard {
+                HStack(spacing: 14) {
+                    Label("灯光亮度", systemImage: "sun.max").font(.headline)
+                    Text(manager.isSuspended ? "暂停中" : "USB 接口或版本未匹配，可使用下方快捷键")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("查看接口", action: showInformation)
                 }
             }
+        }
+    }
+}
+
+@MainActor private final class HuntsmanBrightnessDraft: ObservableObject {
+    struct Edit {
+        let target: HuntsmanBrightnessTarget
+        let percent: Int
+    }
+    @Published var edit: Edit?
+    @Published var review: KeyboardBrightnessPlan?
+    @Published var checking = false
+    @Published var feedback: String?
+    var checkTask: Task<Void, Never>?
+    var readTask: Task<Void, Never>?
+    var queuedConfirmation: UUID?
+}
+
+/// No live writes. The slider stages a percentage against one exact, successful reading.
+/// An expiring confirmation sheet owns just the plan created by its own check.
+private struct HuntsmanBrightnessEditor: View {
+    let device: DeviceInfo
+    @ObservedObject var manager: DeviceManager
+    let connection: UUID
+    @StateObject private var draft = HuntsmanBrightnessDraft()
+    @Environment(\.colorScheme) private var scheme
+
+    private var current: Bool { manager.huntsmanConnection(for: device) == connection && !manager.isSuspended }
+    private var busy: Bool { !current || draft.checking || draft.review != nil || manager.isDeviceBusy(device.id) }
+    private var pendingID: UUID? { manager.pendingBrightnessChanges[device.id]?.id }
+    private var isReading: Bool { manager.readingKeyboardBrightnessIDs.contains(device.id) }
+
+    var body: some View {
+        let reading = manager.keyboardBrightnessReadouts[device.id]
+        let reviewed = draft.review
+        SurfaceCard {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 12) {
+                    Image(systemName: "sun.max").font(.system(size: 24, weight: .light))
+                        .foregroundStyle(RazerTheme(scheme: scheme).accent).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(spacing: 8) {
+                            Text("灯光亮度").font(.headline)
+                            SmallBadge(title: "实验功能")
+                        }
+                        Text("配置 1 · 背光亮度").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                    if let reading, reading.hasValue, let percent = reading.percent {
+                        Text("已读取 \(percent)%").font(.callout).monospacedDigit()
+                            .help("读取于 \(reading.readAt.formatted(date: .abbreviated, time: .standard))")
+                    }
+                    Button(isReading ? "读取中…" : reading == nil ? "读取亮度" : "重新读取", action: read)
+                        .disabled(busy).fixedSize()
+                        .help("仅查询配置 1 的背光亮度，不切换配置或调整灯光。")
+                }
+                if let target = manager.huntsmanBrightnessTarget(for: device), let percent = target.reading.percent {
+                    controls(target, currentPercent: percent)
+                } else if !draft.checking && manager.brightnessWriteBusyIDs.contains(device.id) {
+                    Label("正在应用并核对读数…", systemImage: "arrow.triangle.2.circlepath").font(.callout)
+                }
+                feedback(reading)
+            }
+        }
+        .sheet(item: Binding(get: { draft.review }, set: { value in
+            if value == nil, let reviewed { cancel(reviewed) }
+        })) { plan in
+            BrightnessConfirmationView(plan: plan, suffix: DeviceDashboard.suffix(for: device, in: manager.physicalDevices),
+                isSimulation: manager.isSimulation, onCancel: { cancel(plan) }, onConfirm: { confirm(plan) })
+        }
+        .task(id: reviewed?.id) {
+            guard let reviewed else { return }
+            do { try await Task.sleep(for: reviewed.remainingValidity) } catch { return }
+            guard !Task.isCancelled, draft.review?.id == reviewed.id else { return }
+            cancel(reviewed)
+            draft.feedback = "确认已过期，请重新检查变更。"
+        }
+        .onChange(of: pendingID) { _ in
+            if let plan = draft.review, pendingID != plan.id { cancel(plan) }
+        }
+        .onDisappear {
+            draft.readTask?.cancel()
+            draft.checkTask?.cancel()
+            draft.checking = false
+            if let plan = draft.review { cancel(plan) }
+            if let id = draft.queuedConfirmation {
+                draft.queuedConfirmation = nil
+                manager.cancelBrightnessChange(for: device.id, planID: id)
+            }
+            draft.edit = nil
+        }
+    }
+
+    private func controls(_ target: HuntsmanBrightnessTarget, currentPercent: Int) -> some View {
+        let edited = draft.edit.flatMap { $0.target == target ? $0.percent : nil }
+        let percent = edited ?? max(1, currentPercent)
+        let noDraft = currentPercent == 0 && edited == nil
+        return VStack(spacing: 10) {
+            HStack(spacing: 12) {
+                Slider(value: Binding(get: { Double(percent) }, set: { value in
+                    guard !busy, manager.huntsmanBrightnessTarget(for: device) == target else { return }
+                    let next = Int(value.rounded())
+                    guard edited != next else { return }
+                    draft.feedback = nil
+                    draft.edit = .init(target: target, percent: next)
+                }), in: 1...100)
+                    .tint(RazerTheme(scheme: scheme).accent)
+                    .accessibilityLabel("预览目标亮度").accessibilityValue(noDraft ? "未调整" : "\(percent)%")
+                Text(noDraft ? "未调整" : "目标 \(percent)%").font(.system(size: 16, weight: .medium, design: .rounded))
+                    .monospacedDigit().frame(width: 88, alignment: .trailing)
+            }
+            HStack {
+                Text("拖动仅预览 1%–100%，确认后才写入。").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button(draft.checking ? "检查中…" : "检查变更…") { check(target, percent: percent) }
+                    .buttonStyle(.borderedProminent).disabled(edited == nil || percent == currentPercent)
+            }
+        }.disabled(busy)
+    }
+
+    @ViewBuilder private func feedback(_ reading: KeyboardBrightnessReading?) -> some View {
+        if let error = reading?.issue?.message ?? manager.brightnessWriteErrors[device.id] {
+            Label(error, systemImage: "exclamationmark.circle").font(.caption).foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+        } else if let message = draft.feedback {
+            Text(message).font(.caption).foregroundStyle(.secondary)
+        } else if let result = manager.brightnessWriteResults[device.id], !isReading,
+                  (reading?.readAt ?? .distantPast) <= result.completedAt {
+            Label(result.message, systemImage: result.outcome == .verified ? "checkmark.circle" : "exclamationmark.triangle")
+                .font(.caption).foregroundStyle(result.outcome == .verified ? Color.secondary : .orange)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func read() {
+        guard !busy else { return }
+        draft.edit = nil
+        draft.feedback = nil
+        draft.readTask?.cancel()
+        draft.readTask = Task { @MainActor in
+            guard !Task.isCancelled, !busy else { return }
+            await manager.readKeyboardBrightness(for: device.id)
+        }
+    }
+
+    private func check(_ target: HuntsmanBrightnessTarget, percent: Int) {
+        guard !busy, draft.edit?.target == target, draft.edit?.percent == percent,
+              (1...100).contains(percent), percent != target.reading.percent,
+              manager.huntsmanBrightnessTarget(for: device) == target else { return }
+        draft.feedback = nil
+        draft.checking = true
+        draft.checkTask = Task { @MainActor in
+            defer { if !Task.isCancelled { draft.checking = false; draft.checkTask = nil } }
+            guard !Task.isCancelled, current,
+                  let plan = await manager.prepareHuntsmanBrightnessChange(target, percent: percent) else { return }
+            guard !Task.isCancelled, current, plan.isHuntsman, plan.isUsable,
+                  pendingID == plan.id, plan.afterPercent == percent,
+                  let fresh = manager.huntsmanBrightnessTarget(for: device), fresh.reading == plan.before else {
+                manager.cancelBrightnessChange(for: device.id, planID: plan.id)
+                return
+            }
+            // The preflight refreshed the timestamp. Keep the target if the user cancels the sheet.
+            draft.edit = .init(target: fresh, percent: percent)
+            draft.review = plan
+        }
+    }
+
+    private func cancel(_ plan: KeyboardBrightnessPlan) {
+        guard draft.review?.id == plan.id else { return }
+        draft.review = nil
+        manager.cancelBrightnessChange(for: device.id, planID: plan.id)
+    }
+
+    private func confirm(_ plan: KeyboardBrightnessPlan) {
+        guard draft.review?.id == plan.id else { return }
+        guard current, plan.isHuntsman, plan.isUsable, pendingID == plan.id else {
+            cancel(plan)
+            draft.feedback = "确认已失效，请重新检查变更。"
+            return
+        }
+        // Consume the UI action synchronously. A second click cannot enqueue another task.
+        draft.queuedConfirmation = plan.id
+        draft.review = nil
+        draft.edit = nil
+        Task { @MainActor in
+            guard draft.queuedConfirmation == plan.id else { return }
+            draft.queuedConfirmation = nil
+            guard current, plan.isUsable, pendingID == plan.id else {
+                manager.cancelBrightnessChange(for: device.id, planID: plan.id)
+                return
+            }
+            await manager.confirmBrightnessChange(for: device.id, planID: plan.id)
         }
     }
 }

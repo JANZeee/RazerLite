@@ -9,4 +9,4 @@ razerlite_test_flags=(--disable-xctest)
 if [ -f "$razerlite_testing_plugin" ]; then
     razerlite_test_flags+=(-Xswiftc -load-plugin-library -Xswiftc "$razerlite_testing_plugin")
 fi
-swift test "${razerlite_swift_flags[@]}" "${razerlite_test_flags[@]}"
+swift test "${razerlite_swift_flags[@]}" "${razerlite_test_flags[@]}" "$@"

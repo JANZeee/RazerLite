@@ -55,6 +55,7 @@ public final class DeviceManager: ObservableObject {
     private var liveBrightnessControllers: [String: (generation: UUID, controller: LiveBrightnessController)] = [:]
     private let brightnessReader: any KeyboardBrightnessReadingService
     private let brightnessController: any KeyboardBrightnessControlling
+    private let huntsmanController: any KeyboardBrightnessControlling
     private var activeBrightnessPlans: [String: KeyboardBrightnessPlan] = [:]
     private var brightnessReadingInterfaces: [String: HIDInterface] = [:]
     private var brightnessResultInterfaces: [String: HIDInterface] = [:]
@@ -112,7 +113,7 @@ public final class DeviceManager: ObservableObject {
                 pollingReader: any MousePollingReadingService = PollingRateReadService(),
                 pollingController: any PollingRateControlling = PollingRateControlService(),
                 brightnessReader: any KeyboardBrightnessReadingService = KeyboardBrightnessReadService(),
-                brightnessController: any KeyboardBrightnessControlling = ReclusaBrightnessControlService(),
+                brightnessController: (any KeyboardBrightnessControlling)? = nil,
                 liveBrightnessService: any KeyboardBrightnessLiveControlling = ReclusaLiveBrightnessService(),
                 chargingReader: any MouseChargingReadingService = ChargingReadService(),
                 keyboardPowerReader: any KeyboardPowerReadingService = KeyboardPowerReadService(),
@@ -122,7 +123,9 @@ public final class DeviceManager: ObservableObject {
                 && !(dpiController is MouseDPIService) && !(systemBatteryReader is SystemBatteryService)
                 && !(pollingController is PollingRateControlService) && !(pollingReader is PollingRateReadService) && !(chargingReader is ChargingReadService)
                 && !(brightnessReader is KeyboardBrightnessReadService) && !(brightnessReader is ReclusaBrightnessReadService)
-                && !(brightnessController is ReclusaBrightnessControlService) && !(liveBrightnessService is ReclusaLiveBrightnessService)
+                && brightnessController != nil && !(brightnessController is ReclusaBrightnessControlService)
+                && !(brightnessController is HuntsmanBrightnessControlService)
+                && !(liveBrightnessService is ReclusaLiveBrightnessService)
                 && !(keyboardPowerReader is KeyboardPowerReadService) && !(batteryReader is ViperBatteryReadService), "模拟模式必须替换全部真实设备服务")
         }
         self.isSimulation = isSimulation
@@ -133,7 +136,9 @@ public final class DeviceManager: ObservableObject {
         self.systemBatteryReader = systemBatteryReader
         self.liveBrightnessService = liveBrightnessService
         self.brightnessReader = brightnessReader
-        self.brightnessController = brightnessController
+        // An injected controller owns both routes, so tests never silently fall back to native HID.
+        self.brightnessController = brightnessController ?? ReclusaBrightnessControlService()
+        self.huntsmanController = brightnessController ?? HuntsmanBrightnessControlService()
         self.pollingReader = pollingReader
         self.pollingController = pollingController
         self.chargingReader = chargingReader
@@ -304,6 +309,11 @@ public final class DeviceManager: ObservableObject {
               let ticket = beginRead(.keyboardBrightness, for: deviceID) else { return }
         defer { finishOperation(ticket) }
         let interface = route.interface
+        if case .huntsman = route {
+            brightnessWriteResults.removeValue(forKey: deviceID)
+            brightnessResultInterfaces.removeValue(forKey: deviceID)
+            brightnessWriteErrors.removeValue(forKey: deviceID)
+        }
         keyboardBrightnessReadouts.removeValue(forKey: deviceID)
         brightnessReadingInterfaces.removeValue(forKey: deviceID)
         hasRequestedQueries = true
@@ -871,26 +881,72 @@ public final class DeviceManager: ObservableObject {
         _ = await makeBrightnessPlan(for: deviceID, percent: percent)
     }
 
+    public func huntsmanConnection(for device: DeviceInfo) -> UUID? {
+        guard isMonitoring, !isSuspended, devices.contains(device),
+              HuntsmanLightingAdapter.controlInterface(in: device) != nil else { return nil }
+        return operations.connection(for: device)
+    }
+
+    public func huntsmanBrightnessTarget(for device: DeviceInfo) -> HuntsmanBrightnessTarget? {
+        guard let connection = huntsmanConnection(for: device),
+              let interface = HuntsmanLightingAdapter.controlInterface(in: device),
+              brightnessReadingInterfaces[device.id] == interface,
+              let reading = keyboardBrightnessReadouts[device.id], reading.hasValue,
+              reading.deviceID == device.id, reading.interfaceID == interface.id,
+              reading.regionID == HuntsmanBrightnessProtocol.backlight else { return nil }
+        return .init(device: device, connection: connection, reading: reading)
+    }
+
+    @discardableResult
+    public func prepareHuntsmanBrightnessChange(_ target: HuntsmanBrightnessTarget, percent: Int) async -> KeyboardBrightnessPlan? {
+        guard target == huntsmanBrightnessTarget(for: target.device), target.reading.percent != percent,
+              let raw = try? HuntsmanBrightnessProtocol.raw(forPercent: percent),
+              target.reading.rawBrightness != raw else { return nil }
+        return await prepareBrightness(for: target.device.id, percent: percent, huntsman: target)
+    }
+
+    // Profiles and the existing manual Reclusa flow cannot select the Huntsman route.
     func makeBrightnessPlan(for deviceID: String, percent: Int) async -> KeyboardBrightnessPlan? {
+        await prepareBrightness(for: deviceID, percent: percent, huntsman: nil)
+    }
+
+    private func prepareBrightness(for deviceID: String, percent: Int,
+                                   huntsman: HuntsmanBrightnessTarget?) async -> KeyboardBrightnessPlan? {
         guard isMonitoring, !isSuspended, !Task.isCancelled, !isDeviceBusy(deviceID),
-              let device = devices.first(where: { $0.id == deviceID }),
-              let interface = ReclusaLightingAdapter.controlInterface(in: device),
+              let device = devices.first(where: { $0.id == deviceID }) else { return nil }
+        let route = huntsman == nil ? ReclusaLightingAdapter.controlInterface(in: device)
+            : HuntsmanLightingAdapter.controlInterface(in: device)
+        guard let interface = route,
               let ticket = operations.begin(.brightnessPrepare, for: deviceID) else { return nil }
         defer { finishOperation(ticket) }
         syncOperationActivity()
         brightnessWriteErrors.removeValue(forKey: deviceID)
         brightnessWriteResults.removeValue(forKey: deviceID)
         brightnessResultInterfaces.removeValue(forKey: deviceID)
-        keyboardBrightnessReadouts.removeValue(forKey: deviceID)
-        brightnessReadingInterfaces.removeValue(forKey: deviceID)
+        if huntsman == nil {
+            keyboardBrightnessReadouts.removeValue(forKey: deviceID)
+            brightnessReadingInterfaces.removeValue(forKey: deviceID)
+        }
         hasRequestedQueries = true
         do {
-            let plan = try await brightnessController.prepare(device, percent: percent)
+            let controller = huntsman == nil ? brightnessController : huntsmanController
+            let plan = try await controller.prepare(device, percent: percent)
             guard !Task.isCancelled, operations.isCurrent(ticket), isMonitoring else { plan.invalidate(); return nil }
             guard plan.deviceID == deviceID, plan.interface.matchesSession(interface),
                   plan.before.hasValue, plan.before.deviceID == deviceID, plan.before.interfaceID == interface.id,
-                  plan.afterPercent == percent else {
+                  plan.huntsmanDevice == huntsman?.device, plan.afterPercent == percent else {
                 plan.invalidate(); throw DeviceQueryError.deviceChanged
+            }
+            if let huntsman {
+                guard huntsman == huntsmanBrightnessTarget(for: device), plan.isUsable, plan.interface == interface,
+                      plan.before.regionID == HuntsmanBrightnessProtocol.backlight,
+                      plan.afterRaw == (try? HuntsmanBrightnessProtocol.raw(forPercent: percent)) else {
+                    plan.invalidate(); throw DeviceQueryError.deviceChanged
+                }
+                guard huntsman.reading.rawBrightness == plan.before.rawBrightness else {
+                    plan.invalidate()
+                    throw DeviceQueryError.malformed("亮度已变化，请重新读取。")
+                }
             }
             pendingBrightnessChanges[deviceID] = plan
             keyboardBrightnessReadouts[deviceID] = plan.before
@@ -900,10 +956,17 @@ public final class DeviceManager: ObservableObject {
             return plan
         } catch {
             guard !Task.isCancelled, operations.isCurrent(ticket) else { return nil }
+            keyboardBrightnessReadouts.removeValue(forKey: deviceID)
+            brightnessReadingInterfaces.removeValue(forKey: deviceID)
             brightnessWriteErrors[deviceID] = error.localizedDescription
             record("亮度检查失败：\(error.localizedDescription)", isError: true, presentError: false)
             return nil
         }
+    }
+
+    public func cancelBrightnessChange(for deviceID: String, planID: UUID) {
+        guard pendingBrightnessChanges[deviceID]?.id == planID else { return }
+        cancelBrightnessChange(for: deviceID)
     }
 
     public func cancelBrightnessChange(for deviceID: String) {
@@ -917,8 +980,15 @@ public final class DeviceManager: ObservableObject {
 
     public func confirmBrightnessChange(for deviceID: String, planID: UUID) async {
         guard isMonitoring, !isSuspended, !Task.isCancelled, !operations.isBusy(deviceID),
-              let plan = pendingBrightnessChanges[deviceID], plan.id == planID,
-              let ticket = operations.begin(.brightnessApply, for: deviceID) else { return }
+              let plan = pendingBrightnessChanges[deviceID], plan.id == planID else { return }
+        if let device = plan.huntsmanDevice {
+            guard plan.isUsable, huntsmanBrightnessTarget(for: device)?.reading == plan.before else {
+                cancelBrightnessChange(for: deviceID, planID: planID)
+                brightnessWriteErrors[deviceID] = "确认已失效，请重新检查亮度。"
+                return
+            }
+        }
+        guard let ticket = operations.begin(.brightnessApply, for: deviceID) else { return }
         pendingBrightnessChanges.removeValue(forKey: deviceID)
         activeBrightnessPlans[deviceID] = plan
         defer {
@@ -931,7 +1001,7 @@ public final class DeviceManager: ObservableObject {
         hasConfirmedDeviceWrite = true
         record("用户确认 \(plan.deviceName) 亮度配置 → \(plan.afterPercent)%；单次提交并读回。")
         let result = await withTaskCancellationHandler {
-            await brightnessController.apply(plan)
+            await (plan.isHuntsman ? huntsmanController : brightnessController).apply(plan)
         } onCancel: { plan.invalidate() }
         guard !Task.isCancelled, operations.isCurrent(ticket), isMonitoring else { return }
         guard result.deviceID == deviceID, result.interfaceID == plan.interface.id else {
@@ -939,7 +1009,8 @@ public final class DeviceManager: ObservableObject {
             return
         }
         if result.outcome == .verified {
-            guard let reading = result.readback, reading.hasValue,
+            guard result.attemptedWrite, !plan.isHuntsman || result.huntsmanTargetRaw == plan.afterRaw,
+                  let reading = result.readback, reading.hasValue,
                   reading.deviceID == deviceID, reading.interfaceID == plan.interface.id,
                   reading.profileID == plan.before.profileID, reading.regionID == plan.before.regionID,
                   reading.rawBrightness == plan.afterRaw else {
@@ -999,7 +1070,7 @@ public final class DeviceManager: ObservableObject {
             return reading.matches(device)
         }
         let lighting = Dictionary(uniqueKeysWithValues: devices.compactMap { device in
-            ReclusaLightingAdapter.controlInterface(in: device).map { (device.id, $0) }
+            KeyboardBrightnessReadRoute.resolve(device).map { (device.id, $0.interface) }
         })
         keyboardBrightnessReadouts = keyboardBrightnessReadouts.filter { id, reading in
             guard !changed.contains(id), let device = connected[id],
@@ -1014,9 +1085,9 @@ public final class DeviceManager: ObservableObject {
         for (id, plan) in activeBrightnessPlans where lighting[id]?.matchesSession(plan.interface) != true {
             activeBrightnessPlans.removeValue(forKey: id)?.invalidate()
         }
-        brightnessWriteErrors = brightnessWriteErrors.filter { lighting[$0.key] != nil }
+        brightnessWriteErrors = brightnessWriteErrors.filter { !changed.contains($0.key) && lighting[$0.key] != nil }
         brightnessWriteResults = brightnessWriteResults.filter { id, result in
-            guard let current = lighting[id], let expected = brightnessResultInterfaces[id] else { return false }
+            guard !changed.contains(id), let current = lighting[id], let expected = brightnessResultInterfaces[id] else { return false }
             return result.interfaceID == current.id && current.matchesSession(expected)
         }
         brightnessResultInterfaces = brightnessResultInterfaces.filter { brightnessWriteResults[$0.key] != nil }

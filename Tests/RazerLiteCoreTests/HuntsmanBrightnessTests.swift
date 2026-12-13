@@ -70,7 +70,7 @@ struct HuntsmanBrightnessTests {
         #expect(!result.hasValue)
     }
 
-    @Test func observedBrightnessDecodesWithoutGrantingWriteAccess() async throws {
+    @Test func observedBrightnessEnablesOnlyReviewAndRejectsUnrelatedResults() async throws {
         let device = fixtures.device()
         let audit = ReclusaReadAudit()
         let response = frames.response(0x84, payload: [1, 5, 114], transaction: 1)
@@ -86,9 +86,9 @@ struct HuntsmanBrightnessTests {
         #expect(session.state == .succeeded && session.value == "45%")
         #expect(session.source?.contains("模拟") == true)
         let write = try #require(assessment.capability("brightnessWrite"))
-        #expect(write.implementation == .notImplemented && write.evidence.level == .sourceReviewed)
-        #expect(!write.routeAvailable && write.session.state == .unavailable)
-        #expect(assessment.capabilities.filter(\.routeAvailable).map(\.id) == ["discovery", "brightness"])
+        #expect(write.implementation == .implemented && write.evidence.level == .simulationTested)
+        #expect(write.routeAvailable && write.session.state == .notRequested)
+        #expect(assessment.capabilities.filter(\.routeAvailable).map(\.id) == ["discovery", "brightness", "brightnessWrite"])
     }
 
     @Test func historicalReadingNeverFillsFailedQueryOrDifferentRevision() async throws {

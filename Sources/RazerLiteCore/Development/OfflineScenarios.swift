@@ -323,32 +323,38 @@ actor OfflineServices {
             outcome: .verified, attemptedWrite: changed, readback: reading, message: "模拟：亮度读回一致。没有设备通信。")
     }
     func prepareBrightness(_ device: DeviceInfo, percent: Int) async throws -> KeyboardBrightnessPlan {
-        let raw = try ReclusaBrightnessProtocol.raw(forPercent: percent)
-        guard let interface = ReclusaLightingAdapter.controlInterface(in: device) else { throw DeviceQueryError.unavailableInterface }
+        let huntsman = HuntsmanLightingAdapter.controlInterface(in: device)
+        guard let interface = huntsman ?? ReclusaLightingAdapter.controlInterface(in: device) else {
+            throw DeviceQueryError.unavailableInterface
+        }
+        let raw = try huntsman == nil ? ReclusaBrightnessProtocol.raw(forPercent: percent)
+            : HuntsmanBrightnessProtocol.raw(forPercent: percent)
         let before = await readBrightness(device)
-        guard before.rawBrightness != raw else { throw DeviceQueryError.malformed("模拟：目标亮度未变化。") }
+        guard before.rawBrightness != raw, huntsman == nil || before.percent != percent else { throw DeviceQueryError.malformed("模拟：目标亮度未变化。") }
         return .init(deviceID: device.id, deviceName: "模拟 · \(device.product)", before: before,
             afterPercent: percent, afterRaw: raw, interface: interface,
-            issuedAt: outcome == .expired ? .now.advanced(by: .seconds(-61)) : .now)
+            issuedAt: outcome == .expired ? .now.advanced(by: .seconds(-61)) : .now,
+            huntsmanDevice: huntsman == nil ? nil : device)
     }
     func applyBrightness(_ plan: KeyboardBrightnessPlan) -> KeyboardBrightnessWriteResult {
+        let huntsmanTarget = plan.isHuntsman ? plan.afterRaw : nil
         operations.append("apply-brightness:\(plan.deviceID)")
         guard plan.isUsable, outcome != .notSent,
               (brightnessByDevice[plan.deviceID] ?? 153) == plan.before.rawBrightness, plan.permit.consume() else {
             plan.invalidate()
             return .init(deviceID: plan.deviceID, interfaceID: plan.interface.id, completedAt: .now,
-                outcome: .notSent, attemptedWrite: false, readback: nil, message: "模拟：未提交亮度设置。没有设备通信。")
+                outcome: .notSent, attemptedWrite: false, readback: nil, message: "模拟：未提交亮度设置。没有设备通信。", huntsmanTargetRaw: huntsmanTarget)
         }
         if outcome == .mismatch {
             return .init(deviceID: plan.deviceID, interfaceID: plan.interface.id, completedAt: .now,
-                outcome: .uncertain, attemptedWrite: true, readback: plan.before, message: "模拟：亮度读回不一致，不自动重试。没有设备通信。")
+                outcome: .uncertain, attemptedWrite: true, readback: plan.before, message: "模拟：亮度读回不一致，不自动重试。没有设备通信。", huntsmanTargetRaw: huntsmanTarget)
         }
         brightnessByDevice[plan.deviceID] = plan.afterRaw
         let reading = KeyboardBrightnessReading(deviceID: plan.deviceID, interfaceID: plan.interface.id,
             profileID: 1, regionID: 5, rawBrightness: plan.afterRaw,
             percent: ReclusaBrightnessProtocol.percent(plan.afterRaw), issue: nil, readAt: .now)
         return .init(deviceID: plan.deviceID, interfaceID: plan.interface.id, completedAt: .now,
-            outcome: .verified, attemptedWrite: true, readback: reading, message: "模拟：profile 1 亮度读回一致。没有设备通信。")
+            outcome: .verified, attemptedWrite: true, readback: reading, message: "模拟：profile 1 亮度读回一致。没有设备通信。", huntsmanTargetRaw: huntsmanTarget)
     }
     func preparePolling(_ device: DeviceInfo, hertz: Int) async throws -> PollingRatePlan {
         guard PollingRateControlService.supportedRates(for: device).contains(hertz) else { throw DeviceQueryError.malformed("模拟：不支持的回报率") }

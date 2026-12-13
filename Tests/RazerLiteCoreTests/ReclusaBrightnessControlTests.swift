@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import RazerLiteCore
 
-private final class BrightnessControlBus: @unchecked Sendable {
+final class BrightnessControlBus: @unchecked Sendable {
     private let lock = NSLock()
     private var sessions: [[[UInt8]]]
     private var frames: [[UInt8]] = []

@@ -91,7 +91,7 @@ private struct DeviceCard: View {
                         .accessibilityValue(battery.value ?? battery.state.title)
                         .help(battery.value == nil ? battery.detail : readingHint(battery))
                     } else {
-                        Text(device.hasHuntsmanShortcuts ? (summary.primary == nil ? "键盘快捷键" : "亮度只读") : "仅设备信息")
+                        Text(device.hasHuntsmanShortcuts ? (summary.primary == nil ? "键盘快捷键" : "调光 · 实验功能") : "仅设备信息")
                             .font(.system(size: 11)).foregroundStyle(.secondary)
                     }
                 }.frame(height: 24)
@@ -142,13 +142,13 @@ private struct DeviceCard: View {
                     Button("设备信息") { open(.information) }.buttonStyle(.borderless)
                         .accessibilityLabel("\(name) · 设备信息")
                     Spacer()
-                    if let controls = summary.controls {
+                    if device.hasHuntsmanShortcuts {
+                        Button(summary.primary == nil ? "灯光快捷键" : "亮度与快捷键") { open(.overview) }
+                    } else if let controls = summary.controls {
                         let title = controls == .performance ? "DPI 与回报率" : "亮度与回报率"
                         Button(title) { open(.controls) }
                             .buttonStyle(.borderedProminent)
                             .accessibilityLabel("\(name) · \(title)")
-                    } else if device.hasHuntsmanShortcuts {
-                        Button(summary.primary == nil ? "灯光快捷键" : "亮度与快捷键") { open(.overview) }
                     } else {
                         Button("查看总览") { open(.overview) }
                     }

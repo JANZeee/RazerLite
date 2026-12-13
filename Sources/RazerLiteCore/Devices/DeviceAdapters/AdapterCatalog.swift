@@ -156,8 +156,15 @@ public enum AdapterCatalog {
             return $0
         }
         let brightnessWrite: KeyboardBrightnessWriteResult? = brightnessWrite.flatMap {
-            guard case let .reclusa(interface) = readRoute else { return nil }
-            return $0.deviceID == device.id && $0.interfaceID == interface.id ? $0 : nil
+            guard let readRoute, $0.deviceID == device.id, $0.interfaceID == readRoute.interface.id else { return nil }
+            if case .huntsman = readRoute {
+                guard let target = $0.huntsmanTargetRaw else { return nil }
+                if $0.outcome == .verified {
+                    guard $0.attemptedWrite, let reading = $0.readback, reading.hasValue,
+                          reading == keyboardBrightness, reading.rawBrightness == target else { return nil }
+                }
+            } else if $0.huntsmanTargetRaw != nil { return nil }
+            return $0
         }
         let battery = battery.flatMap { $0.matches(device) ? $0 : nil }
         let mouseInterface = MouseReadService.interfaceID(for: device)
@@ -184,7 +191,10 @@ public enum AdapterCatalog {
                     records: ["docs/SYSTEM_BATTERY.md"], samples: evidence.samples)
             }
             let implemented = evidence.implementation == .implemented
-            let available = implemented && (id == "localProfiles"
+            let huntsmanWrite = id == "brightnessWrite" && manifest?.id == AdapterManifestCatalog.huntsman.id
+            let canReview = keyboardBrightness?.hasValue == true && !activity.isSuspended && !activity.isDraining
+                && !activity.brightnessWriteBusy && !activity.brightnessAwaitingConfirmation
+            let available = implemented && (!huntsmanWrite || canReview) && (id == "localProfiles"
                 ? ProfileDeviceTarget(device: device)?.canPreview(on: device) == true
                 : id == "discovery" || matched)
             var session: CapabilitySession
@@ -222,6 +232,10 @@ public enum AdapterCatalog {
                 else if let brightnessWrite {
                     session = .init(brightnessWrite.outcome == .verified ? .succeeded : brightnessWrite.outcome == .uncertain ? .unconfirmed : .notRequested,
                         at: brightnessWrite.completedAt, source: simulation ? "模拟控制服务" : "设备控制结果", detail: brightnessWrite.message)
+                } else if huntsmanWrite {
+                    session = .init(.notRequested, detail: canReview
+                        ? "拖动仅预览，确认后设置一次。设置仅经模拟验证。"
+                        : "请先手动读取配置 1 的背光亮度。")
                 } else { session = .init(.notRequested, detail: "检查后明确确认；单次设置并读回 profile 1 配置。") }
             } else if activity.reading.contains(id) {
                 session = .init(.reading, detail: "等待本次查询完成。")
@@ -299,7 +313,7 @@ public enum AdapterCatalog {
         let connection: String
         if device.isVirtual { connection = "驱动发布的虚拟 HID；Transport 不代表物理连接，仅供诊断。" }
         else if manifest?.id == AdapterManifestCatalog.huntsman.id {
-            connection = matched ? "有线接口、版本属性与报文布局相符。仅支持手动读取配置 1 的背光亮度。"
+            connection = matched ? "已匹配有线接口。手动读取后可调整配置 1 的背光亮度，设置需逐次确认，真机待验。"
                 : "有线接口、版本属性或报文布局未通过核验。仅显示设备信息和实体快捷键。"
         } else if let manifest, manifest.fingerprint != nil {
             connection = matched ? "控制接口符合已审查指纹；USB 接收器存在不保证无线外设在线。"

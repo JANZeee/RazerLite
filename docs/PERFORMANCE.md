@@ -73,3 +73,11 @@ xcrun swift scripts/measure-profiles.swift --also-hidden --cycles 3 --seconds 10
 ```
 
 循环参数接受 1–20 次，每段采样 1–300 秒，另加 5 秒预热。多轮必须带 `--also-hidden`。同一进程每次切换后以窗口元数据核实状态，检查同一进程身份和测试文件未变，失败的区间不计入结果。记录在 `build/profile-<window或hidden>-<pid>[-cycleN].json`。实际对照见 [0.19.1 验收](PHASE0191_RECOVERY.md#性能观察)。
+
+## 只采样独立进程
+
+```sh
+xcrun swift scripts/measure-profiles.swift --process-only --seconds 30
+```
+
+桌面锁定或无法确认主窗口时，可以单独运行这一项。它沿用临时副本和隔离档案，在进程启动后等待 10 秒，采样前后核对文件和进程。结果写入 `build/profile-process-<pid>.json`。此模式不改变窗口可见性，不判断是否仅菜单栏运行，不测窗口启动耗时，不能与 `--also-hidden` 或多轮切换合用。常规窗口测量失败后不会自动降级，也不合并两种样本。

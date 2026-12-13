@@ -37,14 +37,22 @@ struct BrightnessConfirmationView: View {
         return text
     }
 
+    private var warning: String? {
+        if plan.isHuntsman {
+            return "实验性调光，尚未通过真机写入验证。取消或关闭此窗口不会写入设备。"
+        }
+        return plan.afterPercent == 0 ? "0% 的实际关灯效果尚未在真机验证。" : nil
+    }
+
     var body: some View {
         SettingConfirmation(
             title: isSimulation ? "模拟亮度变更" : "确认修改键盘亮度", symbol: "sun.max",
             device: plan.deviceName + suffix, isSimulation: isSimulation,
             before: plan.before.percent.map { "\($0)%" } ?? "—", after: "\(plan.afterPercent)%",
             detail: scope,
-            warning: plan.afterPercent == 0 ? "0% 的实际关灯效果尚未在真机验证。" : nil,
-            canConfirm: plan.before.hasValue, onCancel: onCancel, onConfirm: onConfirm)
+            warning: warning,
+            canConfirm: plan.before.hasValue && (!plan.isHuntsman || plan.isUsable),
+            onCancel: onCancel, onConfirm: onConfirm)
     }
 }
 

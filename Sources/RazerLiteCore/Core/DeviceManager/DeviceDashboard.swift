@@ -42,7 +42,10 @@ public struct DeviceCardSummary: Sendable {
             controls = .performance
             primary = dpi
         } else if let brightness = available("brightness") {
-            controls = available("brightnessWrite") == nil ? nil : .lighting
+            // Only Reclusa has the separate brightness and polling page.
+            // A Huntsman preview lives on the overview, including after a successful read.
+            controls = assessment.adapterID == AdapterManifestCatalog.reclusaLighting.id
+                && available("brightnessWrite") != nil ? .lighting : nil
             primary = brightness
         } else {
             controls = nil

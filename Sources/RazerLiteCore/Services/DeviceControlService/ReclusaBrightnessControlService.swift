@@ -10,8 +10,24 @@ public struct KeyboardBrightnessPlan: Identifiable, Sendable {
     public let createdAt = Date()
     let interface: HIDInterface
     let issuedAt: ContinuousClock.Instant
+    let huntsmanDevice: DeviceInfo?
     let permit = DeviceWritePermit()
-    var isUsable: Bool { permit.isUsable && issuedAt.duration(to: .now) < .seconds(60) }
+
+    init(deviceID: String, deviceName: String, before: KeyboardBrightnessReading, afterPercent: Int,
+         afterRaw: UInt8, interface: HIDInterface, issuedAt: ContinuousClock.Instant, huntsmanDevice: DeviceInfo? = nil) {
+        self.deviceID = deviceID
+        self.deviceName = deviceName
+        self.before = before
+        self.afterPercent = afterPercent
+        self.afterRaw = afterRaw
+        self.interface = interface
+        self.issuedAt = issuedAt
+        self.huntsmanDevice = huntsmanDevice
+    }
+
+    public var isHuntsman: Bool { huntsmanDevice != nil }
+    public var remainingValidity: Duration { max(.zero, ContinuousClock.now.duration(to: issuedAt.advanced(by: .seconds(60)))) }
+    public var isUsable: Bool { permit.isUsable && remainingValidity > .zero }
     func invalidate() { permit.invalidate() }
 }
 
@@ -25,6 +41,8 @@ public struct KeyboardBrightnessWriteResult: Codable, Sendable {
     public let attemptedWrite: Bool
     public let readback: KeyboardBrightnessReading?
     public let message: String
+    // Older results have no Huntsman target and cannot attest to this different write route.
+    public internal(set) var huntsmanTargetRaw: UInt8? = nil
 }
 
 public protocol KeyboardBrightnessControlling: Sendable {
@@ -78,6 +96,8 @@ public final class ReclusaBrightnessControlService: KeyboardBrightnessControllin
     private func performApply(_ plan: KeyboardBrightnessPlan) -> KeyboardBrightnessWriteResult {
         var attempted = false
         do {
+            guard !plan.isHuntsman, plan.interface.vendorID == 0x1532, plan.interface.productID == 0x02F5,
+                  plan.interface.transport == "USB" else { throw DeviceQueryError.deviceChanged }
             guard plan.isUsable else { throw DeviceQueryError.malformed("亮度确认已取消、过期或使用，请重新检查变更") }
             guard plan.before.hasValue, plan.before.deviceID == plan.deviceID,
                   plan.before.interfaceID == plan.interface.id,

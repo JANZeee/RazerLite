@@ -41,6 +41,7 @@ func isAlive(_ pid: pid_t) -> Bool { kill(pid, 0) == 0 || errno != ESRCH }
 }
 
 struct Options {
+    var processOnly = false
     var hidden = false
     var cycles = 1
     var seconds = 30
@@ -49,6 +50,7 @@ struct Options {
         var args = CommandLine.arguments.dropFirst().makeIterator()
         while let flag = args.next() {
             switch flag {
+            case "--process-only": processOnly = true
             case "--also-hidden": hidden = true
             case "--cycles":
                 guard let arg = args.next(), let n = Int(arg), (1...20).contains(n) else { throw CocoaError(.coderInvalidValue) }
@@ -59,7 +61,7 @@ struct Options {
             default: throw CocoaError(.coderInvalidValue)
             }
         }
-        guard cycles == 1 || hidden else { throw CocoaError(.coderInvalidValue) }
+        guard !processOnly || !hidden, cycles == 1 || hidden else { throw CocoaError(.coderInvalidValue) }
     }
 }
 
@@ -123,8 +125,26 @@ struct Options {
         mayRemove = !isAlive(process.processIdentifier)
     }
     let pid = process.processIdentifier
+    // An explicit, separately named sample is useful when window metadata is
+    // unavailable. Never infer window visibility or startup time from this run.
+    if options.processOnly {
+        try await Task.sleep(for: .seconds(10))
+        func verifyCopy() throws {
+            guard isAlive(pid), try Data(contentsOf: file) == fixture else { throw CocoaError(.userCancelled) }
+        }
+        try verifyCopy()
+        let output = build.appendingPathComponent("profile-process-\(pid).json")
+        print("Process only. No window visibility check or startup measurement.")
+        try run("/usr/bin/env", ["python3", "scripts/measure-native.py", String(pid),
+                                 "--seconds", String(options.seconds), "--output", output.path])
+        try verifyCopy()
+        print("Samples: \(output.path)")
+        return
+    }
     while !hasMainWindow(pid) {
-        guard isAlive(pid), ProcessInfo.processInfo.systemUptime - start < 10 else {
+        guard isAlive(pid) else { throw CocoaError(.executableLoad) }
+        guard ProcessInfo.processInfo.systemUptime - start < 10 else {
+            print("No visible main window in 10 s. Discarding this run. Check the desktop state or use --process-only.")
             throw CocoaError(.executableLoad)
         }
         try await Task.sleep(for: .milliseconds(20))

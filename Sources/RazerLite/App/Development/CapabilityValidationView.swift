@@ -51,11 +51,12 @@ struct CapabilityValidationView: View {
                         for (name, scheme) in [("light", ColorScheme.light), ("dark", .dark)] {
                             try renderOverview(keyboard, scheme: scheme, at: directory.appendingPathComponent("mixed-keyboard-read-\(name).png"))
                         }
+                        try await validateHuntsmanReview(keyboard, in: directory)
                     }
                 }
                 try await validateBatteryDashboard(in: directory)
                 try await validateProfiles(in: directory)
-                try Data("Capabilities, battery dashboard, profile library, backup/recovery, previews and confirmation rendered with synthetic services only. Connection-check JSON is included. Native scrolling, disclosure, toolbar, menu and export interactions require separate verification.\n".utf8)
+                try Data("Capabilities, Huntsman review and readback, battery dashboard, profile library, backup/recovery, previews and confirmation rendered with synthetic services only. Connection-check JSON is included. Native scrolling, disclosure, toolbar, menu and export interactions require separate verification.\n".utf8)
                     .write(to: directory.appendingPathComponent("success.txt"))
             } catch {
                 try? Data(error.localizedDescription.utf8).write(to: directory.appendingPathComponent("error.txt"))
@@ -63,6 +64,23 @@ struct CapabilityValidationView: View {
             session.manager.stop()
             NSApp.terminate(nil)
         }
+    }
+
+    @MainActor private func validateHuntsmanReview(_ device: DeviceInfo, in directory: URL) async throws {
+        let manager = session.manager
+        guard manager.isSimulation, let target = manager.huntsmanBrightnessTarget(for: device),
+              let plan = await manager.prepareHuntsmanBrightnessChange(target, percent: 35),
+              plan.isHuntsman else { throw CocoaError(.coderInvalidValue) }
+        let sheet = BrightnessConfirmationView(plan: plan, suffix: "", isSimulation: true,
+            onCancel: {}, onConfirm: {}).background(Color(nsColor: .windowBackgroundColor)).environment(\.colorScheme, .dark)
+        try renderNative(sheet, scheme: .dark, at: directory.appendingPathComponent("mixed-keyboard-confirm-dark.png"))
+        await manager.confirmBrightnessChange(for: device.id, planID: plan.id)
+        guard manager.pendingBrightnessChanges[device.id] == nil,
+              manager.brightnessWriteResults[device.id]?.outcome == .verified,
+              manager.huntsmanBrightnessTarget(for: device)?.reading.percent == 35 else {
+            throw CocoaError(.coderInvalidValue)
+        }
+        try renderOverview(device, scheme: .dark, at: directory.appendingPathComponent("mixed-keyboard-adjusted-dark.png"))
     }
 
     @MainActor private func validateProfiles(in directory: URL) async throws {
