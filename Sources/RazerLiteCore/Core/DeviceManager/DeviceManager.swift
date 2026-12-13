@@ -17,7 +17,8 @@ public final class DeviceManager: ObservableObject {
     @Published public private(set) var readingBatteryIDs: Set<String> = []
     @Published public private(set) var batteryBatchProgress: BatteryBatchProgress?
     @Published public private(set) var lastBatteryBatch: BatteryBatchResult?
-    private var discoveryRevision = UUID()
+    public private(set) var discoveryRevision = UUID()
+    private var batteryBatchScope: HIDReadScope?
     private let batteryReader: any BatteryReadingService
     @Published public private(set) var devices: [DeviceInfo] = []
     @Published public private(set) var logs: [DiagnosticLog] = []
@@ -148,8 +149,9 @@ public final class DeviceManager: ObservableObject {
     public func start() {
         guard !isMonitoring else { return }
         let start = ContinuousClock.now
-        discovery.onChange = { [weak self] interfaces, reason in
+        discovery.onChange = { [weak self] observed, reason in
             guard let self else { return }
+            let interfaces = HIDInterface.markingBluetoothConflicts(observed)
             if self.interfaces != interfaces {
                 self.discoveryRevision = UUID()
                 self.lastBatteryBatch = nil
@@ -182,6 +184,7 @@ public final class DeviceManager: ObservableObject {
         isSuspended = false
         discoveryRevision = UUID()
         lastBatteryBatch = nil
+        batteryBatchScope?.cancel()
         operations.invalidateSessions()
         cancelledReadFields.removeAll()
         lastSuccessfulReadings.removeAll()
@@ -459,10 +462,23 @@ public final class DeviceManager: ObservableObject {
     }
 
     public func adapterAssessment(for device: DeviceInfo) -> AdapterAssessment {
-        AdapterCatalog.assess(device, battery: batteryReadouts[device.id], telemetry: mouseReadouts[device.id], systemBattery: systemBatteryReadings[device.id],
+        guard devices.contains(device) else { return AdapterCatalog.assess(device, simulation: isSimulation) }
+        return AdapterCatalog.assess(device, battery: batteryReadouts[device.id], telemetry: mouseReadouts[device.id], systemBattery: systemBatteryReadings[device.id],
             polling: pollingReadouts[device.id], charging: chargingReadouts[device.id],
             keyboardBattery: keyboardBatteryReadouts[device.id], keyboardCharging: keyboardChargingReadouts[device.id], keyboardBrightness: keyboardBrightnessReadouts[device.id],
             activity: capabilityActivity(for: device.id), dpiWrite: dpiWriteResults[device.id], pollingWrite: pollingWriteResults[device.id], brightnessWrite: brightnessWriteResults[device.id], simulation: isSimulation)
+    }
+
+    /// Explicit, ephemeral comparison. Never used by discovery or the battery scheduler.
+    public func checkBluetoothInputs(includeOthers: Bool) async throws -> BluetoothInputCheck {
+        guard isMonitoring, !isSuspended, !isSimulation, discovery is HIDDiscovery else {
+            throw BluetoothCheckError.unavailable
+        }
+        let revision = discoveryRevision
+        let report = try await BluetoothInputService.check(visible: interfaces, includeOthers: includeOthers)
+        try Task.checkCancellation()
+        guard isMonitoring, !isSuspended, revision == discoveryRevision else { throw BluetoothCheckError.changed }
+        return report
     }
 
     public func connectionCheck() -> ConnectionCheckReport {
@@ -501,6 +517,7 @@ public final class DeviceManager: ObservableObject {
         isSuspended = true
         discoveryRevision = UUID()
         lastBatteryBatch = nil
+        batteryBatchScope?.cancel()
         operations.invalidateSessions()
         cancelledReadFields.removeAll()
         lastSuccessfulReadings.removeAll()
@@ -1199,7 +1216,9 @@ public final class DeviceManager: ObservableObject {
         var result = BatteryBatchResult()
         lastBatteryBatch = nil
         batteryBatchProgress = .init(completed: 0, total: plan.count)
-        defer { batteryBatchProgress = nil }
+        let scope = HIDReadScope()
+        batteryBatchScope = scope
+        defer { batteryBatchProgress = nil; batteryBatchScope = nil }
         var bluetooth: (any SystemBatteryReadingService)?
         let startRevision = discoveryRevision
         var completed: [String: BatteryReading] = [:]
@@ -1209,7 +1228,7 @@ public final class DeviceManager: ObservableObject {
             if let revision = entry.revision, operations.revision(for: device.id) == revision,
                devices.contains(device), batteryTarget(for: device) == entry.target, !isDeviceBusy(device.id) {
                 if entry.target.backend == .macOSBluetoothBattery, bluetooth == nil {
-                    bluetooth = (systemBatteryReader as? any BatteryBatchReaderProviding)?.makeBatchReader() ?? systemBatteryReader
+                    bluetooth = (systemBatteryReader as? any BatteryBatchReaderProviding)?.makeBatchReader(scope: scope) ?? systemBatteryReader
                 }
                 if let reading = await readBattery(for: device, target: entry.target, origin: .manual,
                                                    systemReader: bluetooth ?? systemBatteryReader) {
@@ -1237,7 +1256,7 @@ public final class DeviceManager: ObservableObject {
 
     /// Capture the session when presenting a battery action, before a menu or task can outlive it.
     public func batteryTarget(for device: DeviceInfo) -> BatteryRefreshTarget? {
-        guard isMonitoring, !isSuspended, let session = operations.generation(for: device.id),
+        guard isMonitoring, !isSuspended, operations.connection(for: device) != nil, let session = operations.generation(for: device.id),
               let backend = DeviceReadRegistry.backends(for: device).first else { return nil }
         return .init(deviceID: device.id, sessionID: session, backend: backend)
     }

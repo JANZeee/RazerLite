@@ -17,6 +17,7 @@ struct RazerLiteProbe {
                 --read-mouse 显式发送 Viper V4 Pro 电量与 DPI 查询，无设置命令。
                 --read-polling-rate 仅读取已适配 Viper / Reclusa USB 回报率配置，不设置频率，也不是实测输入频率。
                 --read-charging 独立读取 Viper V4 Pro 充电标志，不修改设置。
+                --check-bluetooth 一次对照各品牌蓝牙键鼠 HID 和 macOS 已连接清单，输出不含名称和地址的结果。仅可与 --include-inputs 组合。
                 --read-system-battery 按需读取一台匹配的蓝牙设备的 macOS 电量，不发送 Feature Report。
                 --read-keyboard-battery 读取 1532:02D2 / 02F5 键盘电量；具体型号验证边界见适配清单。
                 --read-keyboard-charging 独立试读同一键盘的充电标志，不切换模式或设置设备。
@@ -34,6 +35,7 @@ struct RazerLiteProbe {
         var readBattery = false
         var readBatteries = false
         var readSystemBattery = false
+        var checkBluetooth = false
         var readPolling = false
         var readCharging = false
         var readKeyboardBattery = false
@@ -54,6 +56,7 @@ struct RazerLiteProbe {
             case "--read-battery": readBattery = true
             case "--read-batteries": readBatteries = true
             case "--read-system-battery": readSystemBattery = true
+            case "--check-bluetooth": checkBluetooth = true
             case "--read-polling-rate": readPolling = true
             case "--read-charging": readCharging = true
             case "--read-keyboard-battery": readKeyboardBattery = true
@@ -79,9 +82,22 @@ struct RazerLiteProbe {
         let readCount = [readMouse, readDPI, readBattery, readBatteries, readSystemBattery, readPolling, readCharging,
                          readKeyboardBattery, readKeyboardCharging, readKeyboardBrightness, readHuntsmanBrightness]
             .filter { $0 }.count
+        if checkBluetooth {
+            guard readCount == 0, !all, selectedID == nil, duration == 0 else {
+                fail("--check-bluetooth 仅可与 --include-inputs 组合。")
+            }
+            bluetoothReport(includeInputs: includeInputs)
+            return
+        }
         if readCount > 1 { fail("请一次选择一个读取后端。") }
         if readCount > 0 && duration > 0 { fail("读取选项与 --watch 不能组合；读取为单次显式操作。") }
         if selectedID != nil && readCount == 0 { fail("--device-id 仅用于读取选项。") }
+        if readSystemBattery {
+            guard !all || !includeInputs else { fail("--include-inputs 与 --all 不能组合。") }
+            readBluetoothBattery(scope: all ? .all : includeInputs ? .includingExternalInputs : .razer,
+                                 selectedID: selectedID)
+            return
+        }
         if readBatteries {
             guard selectedID == nil, !all else { fail("--read-batteries 不能与 --device-id 或 --all 组合。") }
             readBatteryBatch(includeInputs: includeInputs)
@@ -102,7 +118,6 @@ struct RazerLiteProbe {
         if duration > 0 { watch(for: duration) }
         var readouts: [String: MouseTelemetry] = [:]
         var batteryReadouts: [String: BatteryReading] = [:]
-        var systemBatteries: [String: SystemBatteryReading] = [:]
         var pollingReadouts: [String: MousePollingReading] = [:]
         var chargingReadouts: [String: MouseChargingReading] = [:]
         var keyboardBatteries: [String: KeyboardPowerReading] = [:]
@@ -266,32 +281,8 @@ struct RazerLiteProbe {
             queryFailed = reading.state == nil
             if let issue = reading.issue { stderr("\(issue.kind?.title ?? "读取失败")：\(issue.message)") }
         }
-        if readSystemBattery {
-            let candidates = DeviceInfo.group(records).filter {
-                SystemBatteryService.canRead($0) && (selectedID == nil || $0.id == selectedID)
-            }
-            guard candidates.count == 1, let device = candidates.first else {
-                fail("未找到唯一可读取系统电量的蓝牙设备；多台设备请用 --device-id 指定。")
-            }
-            var reading: SystemBatteryReading?
-            Task { @MainActor in
-                reading = await SystemBatteryService().read(device)
-                CFRunLoopStop(CFRunLoopGetMain())
-            }
-            CFRunLoopRun()
-            guard let reading else { fail("系统电量读取未返回结果。") }
-            // Refresh identity once more before exporting a potentially slow system snapshot.
-            discovery.refresh()
-            guard let current = DeviceInfo.group(records).first(where: { $0.id == device.id }), current == device else {
-                fail("读取期间设备已变化，未导出旧状态。")
-            }
-            systemBatteries[device.id] = reading
-            queryFailed = reading.percent == nil
-            if let issue = reading.issue { stderr(issue) }
-        }
         do {
             FileHandle.standardOutput.write(try DiagnosticSnapshot(interfaces: records, batteryReadouts: batteryReadouts, mouseReadouts: readouts,
-                                                                  systemBatteryReadings: systemBatteries,
                                                                   pollingReadouts: pollingReadouts,
                                                                   chargingReadouts: chargingReadouts,
                                                                   keyboardBatteryReadouts: keyboardBatteries,
@@ -300,6 +291,58 @@ struct RazerLiteProbe {
             FileHandle.standardOutput.write(Data("\n".utf8))
         } catch { fail("诊断编码失败：\(error.localizedDescription)") }
         if queryFailed { discovery.stop(); exit(1) }
+    }
+
+    @MainActor
+    private static func bluetoothReport(includeInputs: Bool) {
+        let manager = DeviceManager(discovery: HIDDiscovery(scope: includeInputs ? .includingExternalInputs : .razer))
+        manager.start()
+        defer { manager.stop() }
+        var result: BluetoothInputCheck?
+        Task { @MainActor in
+            do { result = try await manager.checkBluetoothInputs(includeOthers: includeInputs) }
+            catch { fail(error.localizedDescription) }
+            CFRunLoopStop(CFRunLoopGetMain())
+        }
+        CFRunLoopRun()
+        guard let result else { fail("蓝牙检查未返回结果。") }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        do {
+            FileHandle.standardOutput.write(try encoder.encode(result))
+            FileHandle.standardOutput.write(Data("\n".utf8))
+        } catch { fail("检查结果编码失败。") }
+        if let issue = result.snapshotIssue { fail(issue) }
+    }
+
+    @MainActor
+    private static func readBluetoothBattery(scope: HIDDiscoveryScope, selectedID: String?) {
+        let manager = DeviceManager(discovery: HIDDiscovery(scope: scope))
+        manager.start()
+        defer { manager.stop() }
+        let candidates = manager.devices.filter {
+            SystemBatteryService.canRead($0) && (selectedID == nil || $0.id == selectedID)
+        }
+        guard candidates.count == 1, let device = candidates.first, let target = manager.batteryTarget(for: device) else {
+            fail("未找到唯一可读取系统电量的蓝牙设备；多台设备请用 --device-id 指定。")
+        }
+        Task { @MainActor in
+            if manager.batteryTarget(for: device) == target { await manager.readSystemBattery(for: device.id) }
+            CFRunLoopStop(CFRunLoopGetMain())
+        }
+        CFRunLoopRun()
+        // Same-ID disconnect and reconnect also replace the session generation.
+        manager.refresh()
+        guard manager.batteryTarget(for: device) == target, let reading = manager.systemBatteryReadings[device.id] else {
+            fail("读取期间设备已变化，未导出旧状态。")
+        }
+        do {
+            FileHandle.standardOutput.write(try manager.snapshotData())
+            FileHandle.standardOutput.write(Data("\n".utf8))
+        } catch { fail("诊断编码失败。") }
+        if let issue = reading.issue { fail(issue) }
+        if reading.percent == nil { fail("未取得有效电量。") }
     }
 
     @MainActor

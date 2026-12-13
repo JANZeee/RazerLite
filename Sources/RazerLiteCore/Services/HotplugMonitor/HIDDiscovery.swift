@@ -47,7 +47,7 @@ public final class HIDDiscovery: ScopedHIDDiscovering {
         if scope != .all {
             // Bluetooth devices can publish Razer's SIG company identifier
             // instead of the USB VID. Filter transport after reading properties.
-            var matches = [
+            var matches: [[String: Any]] = [
                 [kIOHIDVendorIDKey: 0x1532],
                 [kIOHIDVendorIDKey: 0x068E]
             ]
@@ -55,6 +55,9 @@ public final class HIDDiscovery: ScopedHIDDiscovering {
                 for usage in [2, 6] {
                     matches.append([kIOHIDDeviceUsagePageKey: 1, kIOHIDDeviceUsageKey: usage])
                 }
+                // Include primary-usage-only nodes. Apply the usual input,
+                // virtual and built-in filters after reading properties.
+                matches += HIDInterface.bluetoothTransports.map { [kIOHIDTransportKey: $0] }
             }
             IOHIDManagerSetDeviceMatchingMultiple(manager, matches as CFArray)
         } else {

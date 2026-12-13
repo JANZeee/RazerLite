@@ -41,7 +41,7 @@ struct DeviceListView: View {
             } else if !manager.physicalDevices.isEmpty {
                 DeviceDashboardView(manager: manager, workspace: workspace)
             } else {
-                DeviceEmptyState(onCheck: { state.showsConnectionCheck = true })
+                DeviceEmptyState(preferences: workspace.preferences, onCheck: { state.showsConnectionCheck = true })
             }
         }
         .frame(minWidth: 960, minHeight: manager.isSimulation ? 560 : 640)
@@ -80,7 +80,7 @@ struct DeviceListView: View {
         .sheet(isPresented: $state.showsDiagnosticExport) {
             JSONExportSheet(snapshotData: { try manager.snapshotData() }, simulation: manager.isSimulation)
         }
-        .sheet(isPresented: $state.showsConnectionCheck) { ConnectionCheckSheet(manager: manager) }
+        .sheet(isPresented: $state.showsConnectionCheck) { ConnectionCheckSheet(manager: manager, preferences: workspace.preferences) }
     }
 
     private func sidebarLink(_ title: String, icon: String, section: AppWorkspace.Section) -> some View {
@@ -202,6 +202,7 @@ struct DeviceSidebarContent: View {
 }
 
 private struct DeviceEmptyState: View {
+    @ObservedObject var preferences: AppPreferences
     let onCheck: () -> Void
     @Environment(\.colorScheme) private var scheme
     private var theme: RazerTheme { RazerTheme(scheme: scheme) }
@@ -219,7 +220,9 @@ private struct DeviceEmptyState: View {
             .accessibilityHidden(true)
             Text("连接你的设备")
                 .font(.system(size: 26, weight: .semibold)).tracking(-0.6).padding(.top, 27)
-            Text("自动发现雷蛇外设。其他品牌的外接键鼠可在设置中开启。")
+            Text(preferences.showOtherKeyboardsAndMice
+                 ? "正在查找雷蛇外设及其他品牌的外接键鼠。"
+                 : "自动发现雷蛇外设。找不到蓝牙键鼠时，试试检查连接。")
                 .font(.system(size: 12)).foregroundStyle(.secondary).padding(.top, 10)
             Button(action: onCheck) { Label("检查连接", systemImage: "stethoscope") }
                 .buttonStyle(.bordered).controlSize(.large).padding(.top, 25)

@@ -94,6 +94,19 @@ public final class OfflineScenarioSession: ObservableObject {
         try? FileManager.default.removeItem(at: storageDirectory)
     }
 
+    /// Explicit rendering fixture. No live HID inventory or profiler process.
+    public static func bluetoothCheckFixture() throws -> BluetoothInputCheck {
+        var interfaces = Self.interfaces(for: .mixedBrands, revision: 1).filter(\.isBluetooth)
+        interfaces[0].bluetoothIdentity = BluetoothIdentity("11:22:33:44:55:66")
+        let snapshot = try BluetoothBatterySnapshot(Data(#"""
+        {"SPBluetoothDataType":[{"device_connected":[
+          {"Mouse":{"device_minorType":"Mouse","device_address":"112233445566","device_vendorID":"0x1234","device_productID":"0x00E6"}},
+          {"Keyboard":{"device_minorType":"Keyboard","device_address":"112233445577","device_vendorID":"0x068E","device_productID":"0x0001"}}
+        ]}]}
+        """#.utf8))
+        return .assess(interfaces: interfaces, visible: [], includeOthers: false, snapshot: snapshot)
+    }
+
     public func load(_ next: OfflineScenario) async {
         generation += 1
         let token = generation

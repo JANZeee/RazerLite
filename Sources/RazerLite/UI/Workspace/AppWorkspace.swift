@@ -14,7 +14,7 @@ struct DeviceNavigationRequest: Identifiable {
 @MainActor
 final class AppWorkspace: ObservableObject {
     typealias Section = WorkspaceSection
-    private let preferences: AppPreferences
+    let preferences: AppPreferences
     @Published var selectedDeviceID: String?
     @Published var section: Section {
         didSet { preferences.section = section }

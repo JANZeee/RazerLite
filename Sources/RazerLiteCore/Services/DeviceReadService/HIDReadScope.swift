@@ -1,18 +1,39 @@
 import Foundation
 
-/// One read reservation. The lock guards only the cancellation flag, never a
+/// One read reservation. The lock guards the cancellation flag and handlers, never a
 /// synchronous IOKit call. Already submitted I/O must finish on the serial queue.
 final class HIDReadScope: @unchecked Sendable {
     @TaskLocal static var current: HIDReadScope?
 
     private let lock = NSLock()
     private var cancelled = false
+    private var handlers: [UUID: @Sendable () -> Void] = [:]
 
     func cancel() {
-        lock.withLock { cancelled = true }
+        let pending = lock.withLock {
+            cancelled = true
+            defer { handlers.removeAll() }
+            return handlers
+        }
+        for handler in pending.values { handler() }
     }
 
-    fileprivate func checkCancellation() throws {
+    /// Cancellable OS processes can be stopped even after leaving the dispatch queue.
+    /// Only invoke callbacks outside the lock. HID transfers still finish synchronously.
+    func onCancel(_ handler: @escaping @Sendable () -> Void) throws -> UUID {
+        try lock.withLock {
+            guard !cancelled else { throw CancellationError() }
+            let id = UUID()
+            handlers[id] = handler
+            return id
+        }
+    }
+
+    func removeHandler(_ id: UUID) {
+        lock.withLock { handlers[id] = nil }
+    }
+
+    func checkCancellation() throws {
         if lock.withLock({ cancelled }) { throw CancellationError() }
     }
 

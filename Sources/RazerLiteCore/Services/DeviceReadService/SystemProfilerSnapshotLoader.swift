@@ -23,11 +23,22 @@ struct SystemProfilerSnapshotLoader: BluetoothSnapshotLoading {
     var outputLimit = 4 * 1024 * 1024
 
     func load() async throws -> Data {
+        try Task.checkCancellation()
         let capture = SnapshotProcessCapture()
+        let scope = HIDReadScope.current
+        let handler = try scope?.onCancel {
+            DispatchQueue.global(qos: .utility).async { capture.stop(CancellationError()) }
+        }
+        defer { if let handler { scope?.removeHandler(handler) } }
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 Self.queue.async {
-                    do { continuation.resume(returning: try capture.run(self)) }
+                    do {
+                        try scope?.checkCancellation()
+                        let data = try capture.run(self)
+                        try scope?.checkCancellation()
+                        continuation.resume(returning: data)
+                    }
                     catch { continuation.resume(throwing: error) }
                 }
             }

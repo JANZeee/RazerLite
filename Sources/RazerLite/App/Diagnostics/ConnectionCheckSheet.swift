@@ -8,6 +8,7 @@ private final class ConnectionCheckViewState: ObservableObject {
 
 struct ConnectionCheckSheet: View {
     @ObservedObject var manager: DeviceManager
+    @ObservedObject var preferences: AppPreferences
     @StateObject private var state = ConnectionCheckViewState()
     @Environment(\.dismiss) private var dismiss
 
@@ -19,10 +20,11 @@ struct ConnectionCheckSheet: View {
                 Spacer()
                 if manager.isSimulation { SmallBadge(title: "模拟数据", color: .orange) }
             }
-            Text("根据当前系统属性和已完成的读取检查；打开此页不会查询设备。")
-                .font(.system(size: 12)).foregroundStyle(.secondary)
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
+                    if !manager.isSimulation {
+                        BluetoothInputPanel(manager: manager, preferences: preferences)
+                    }
                     steps(report.steps)
                     ForEach(manager.devices) { device in
                         Divider()

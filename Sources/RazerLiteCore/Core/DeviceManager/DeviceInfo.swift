@@ -31,11 +31,21 @@ public struct HIDInterface: Codable, Equatable, Identifiable, Sendable {
     public internal(set) var isBuiltIn: Bool? = nil
     /// Only the parsed field sizes and IDs. Absent on unsupported descriptors and old exports.
     public internal(set) var reportLayout: HIDReportLayout? = nil
+    /// Included in session equality, never encoded or accepted from diagnostics.
+    var bluetoothIdentity: BluetoothIdentity? = nil
+    var hasBluetoothAddressConflict = false
+
+    private enum CodingKeys: String, CodingKey {
+        case id, vendorID, productID, product, manufacturer, transport, locationID, versionNumber
+        case usbDeviceID, usbInterfaceNumber, usbDeviceRelease, primaryUsagePage, primaryUsage, usages
+        case maxInputReportSize, maxOutputReportSize, maxFeatureReportSize, registryClass, observedDrivers
+        case isVirtual, isBuiltIn, reportLayout
+    }
 
     /// 068E is Razer's Bluetooth SIG identifier, not its USB VID.
     /// Keep the transport qualifier: USB 068E belongs to a different vendor.
     public var isRazer: Bool {
-        vendorID == 0x1532 || (vendorID == 0x068E && transport?.hasPrefix("Bluetooth") == true)
+        vendorID == 0x1532 || (vendorID == 0x068E && isBluetooth)
     }
     public var groupID: String {
         // Only a shared USB ancestor proves that interfaces belong to one device.
@@ -43,7 +53,7 @@ public struct HIDInterface: Codable, Equatable, Identifiable, Sendable {
         // Bluetooth peripherals can share their host adapter's USB ancestor.
         // Keep unknown transports in a shared USB group so a conflicting
         // identity still blocks private operations on its sibling interfaces.
-        if !isVirtual, let usbDeviceID, !Self.bluetoothTransports.contains(transport ?? "") {
+        if !isVirtual, let usbDeviceID, !isBluetooth {
             return "usb-\(usbDeviceID)"
         }
         return "hid-\(id)"

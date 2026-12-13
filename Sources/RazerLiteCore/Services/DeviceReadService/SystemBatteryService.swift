@@ -1,5 +1,6 @@
 import Foundation
 import IOKit
+import IOKit.hid
 import CoreFoundation
 
 public enum SystemBatterySource: String, Codable, Sendable {
@@ -54,18 +55,22 @@ public protocol SystemBatteryReadingService: Sendable {
 
 /// The returned reader belongs to a single user action, never the manager's long-lived state.
 protocol BatteryBatchReaderProviding: SystemBatteryReadingService {
-    func makeBatchReader() -> any SystemBatteryReadingService
+    func makeBatchReader(scope: HIDReadScope?) -> any SystemBatteryReadingService
 }
 
-enum SystemBatteryError: LocalizedError {
+enum SystemBatteryError: LocalizedError, Equatable {
     case unavailable, deviceChanged, missingAddress, invalidSnapshot, disconnected, ambiguous, identityMismatch, noBattery
+    case snapshotMissing, invalidBattery, missingIDs
     var errorDescription: String? {
         switch self {
         case .unavailable: "此连接没有系统蓝牙电量读取后端。"
         case .deviceChanged: "HID 接口已断开或身份发生变化，请刷新设备后重试。"
+        case .missingIDs: "系统未发布此接口的电量，且 VID/PID 不完整，无法核对蓝牙快照。"
         case .missingAddress: "系统未提供可用于精确关联的蓝牙地址；未按设备名称猜测电量。"
         case .invalidSnapshot: "无法识别 macOS 蓝牙系统快照格式。"
-        case .disconnected: "系统快照中没有这台已连接设备，请刷新连接状态后重试。"
+        case .disconnected: "原 HID 接口已不可用，请刷新设备列表。"
+        case .snapshotMissing: "macOS 蓝牙快照中没有匹配的连接记录，暂时无法确认电量。"
+        case .invalidBattery: "macOS 提供的电量格式或范围无效，未采用该值。"
         case .ambiguous: "系统返回多个匹配项或冲突的电量，未采用其中任意一个。"
         case .identityMismatch: "系统快照与 HID 的 VID/PID 不一致，已停止关联。"
         case .noBattery: "系统未发布此设备的电量。标准蓝牙服务或厂商查询仍需独立验证。"
@@ -76,6 +81,7 @@ enum SystemBatteryError: LocalizedError {
 struct SystemBatteryTarget: Sendable {
     let address: String?
     let registryPercent: Int?
+    var invalidRegistryPercent = false
 }
 
 protocol SystemBatteryTargetResolving: Sendable {
@@ -83,33 +89,61 @@ protocol SystemBatteryTargetResolving: Sendable {
 }
 
 struct HIDSystemBatteryResolver: SystemBatteryTargetResolving {
-    func resolve(_ device: DeviceInfo) throws -> SystemBatteryTarget {
-        guard SystemBatteryService.canRead(device) else { throw SystemBatteryError.unavailable }
-        var addresses = Set<String>()
-        var percentages = Set<Int>()
-        for interface in device.interfaces {
-            let entry = IOServiceGetMatchingService(kIOMainPortDefault, IORegistryEntryIDMatching(interface.id))
-            guard entry != 0 else { throw SystemBatteryError.deviceChanged }
-            defer { IOObjectRelease(entry) }
-            func property(_ key: String) -> Any? {
-                IORegistryEntryCreateCFProperty(entry, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue()
-            }
-            guard (property("VendorID") as? NSNumber)?.intValue == interface.vendorID,
-                  (property("ProductID") as? NSNumber)?.intValue == interface.productID,
-                  property("Transport") as? String == interface.transport,
-                  property("Product") as? String == interface.product else { throw SystemBatteryError.deviceChanged }
-            // Observed OS properties; absence is normal. Do not traverse unrelated registry nodes.
-            if let raw = property("DeviceAddress") as? String, let address = BluetoothBatterySnapshot.address(raw) {
-                addresses.insert(address)
-            }
-            if let number = property("BatteryPercent") as? NSNumber,
-               CFGetTypeID(number) != CFBooleanGetTypeID(),
-               number.doubleValue == Double(number.intValue), (0...100).contains(number.intValue) {
-                percentages.insert(number.intValue)
-            }
+    /// Recheck the same fields used during discovery, including an address appearing or disappearing.
+    /// A valid local percentage is usable without an address when neither observation had one.
+    static func target(for interface: HIDInterface, property: (String) -> Any?) throws -> SystemBatteryTarget {
+        let raw = property("DeviceAddress") as? String
+        guard (property("VendorID") as? NSNumber)?.intValue == interface.vendorID,
+              (property("ProductID") as? NSNumber)?.intValue == interface.productID,
+              property("Transport") as? String == interface.transport,
+              HIDPropertyReader.productName(property("Product") as? String) == interface.product,
+              BluetoothIdentity(raw) == interface.bluetoothIdentity else { throw SystemBatteryError.deviceChanged }
+        let address = raw.flatMap(BluetoothBatterySnapshot.address)
+        let percent = property("BatteryPercent")
+        guard BluetoothIdentity(property("DeviceAddress") as? String) == interface.bluetoothIdentity else {
+            throw SystemBatteryError.deviceChanged
         }
-        guard addresses.count <= 1, percentages.count <= 1 else { throw SystemBatteryError.ambiguous }
-        return SystemBatteryTarget(address: addresses.first, registryPercent: percentages.first)
+        guard let propertyValue = percent else {
+            return .init(address: address, registryPercent: nil)
+        }
+        guard let number = propertyValue as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+              number.doubleValue == Double(number.intValue), (0...100).contains(number.intValue) else {
+            return .init(address: address, registryPercent: nil, invalidRegistryPercent: true)
+        }
+        return .init(address: address, registryPercent: number.intValue)
+    }
+
+    func resolve(_ device: DeviceInfo) throws -> SystemBatteryTarget {
+        guard SystemBatteryService.canRead(device), device.interfaces.count == 1,
+              let interface = device.interfaces.first else { throw SystemBatteryError.unavailable }
+        let entry = IOServiceGetMatchingService(kIOMainPortDefault, IORegistryEntryIDMatching(interface.id))
+        guard entry != 0 else { throw SystemBatteryError.disconnected }
+        defer { IOObjectRelease(entry) }
+        let target = try Self.target(for: interface) { key in
+            IORegistryEntryCreateCFProperty(entry, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue()
+        }
+        // A second HID may be outside the preferred brand filter. Inspect only
+        // registry IDs and address tokens, never an input or feature report.
+        if target.registryPercent == nil, interface.hasCompleteIDs, let identity = interface.bluetoothIdentity {
+            let manager = IOHIDManagerCreate(kCFAllocatorDefault, IOHIDManagerOptions.independentDevices.rawValue)
+            let criteria = HIDInterface.bluetoothTransports.map { [kIOHIDTransportKey: $0] }
+            IOHIDManagerSetDeviceMatchingMultiple(manager, criteria as CFArray)
+            guard let devices = IOHIDManagerCopyDevices(manager) as? Set<IOHIDDevice> else {
+                throw SystemBatteryError.deviceChanged
+            }
+            var found = false
+            for device in devices {
+                let service = IOHIDDeviceGetService(device)
+                guard service != 0, let id = HIDPropertyReader.registryID(service) else { continue }
+                let value = IORegistryEntryCreateCFProperty(service, "DeviceAddress" as CFString,
+                                                             kCFAllocatorDefault, 0)?.takeRetainedValue()
+                guard BluetoothIdentity(value as? String) == identity else { continue }
+                guard id == interface.id else { throw SystemBatteryError.ambiguous }
+                found = true
+            }
+            guard found else { throw SystemBatteryError.deviceChanged }
+        }
+        return target
     }
 }
 
@@ -119,15 +153,14 @@ struct BluetoothBatterySnapshot: Sendable {
     private struct Entry: Sendable {
         let vendor: Int?
         let product: Int?
-        let percent: Int?
+        let percent: Result<Int, SystemBatteryError>
     }
     private var connected: [String: [Entry]] = [:]
+    private(set) var inputs: [BluetoothInputRecord] = []
     let acquiredAt: Date
 
     static func address(_ raw: String) -> String? {
-        let compact = raw.replacingOccurrences(of: ":", with: "").replacingOccurrences(of: "-", with: "").uppercased()
-        guard compact.utf8.count == 12, compact.utf8.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) }) else { return nil }
-        return compact
+        BluetoothIdentity.normalized(raw)
     }
 
     static func percent(_ data: Data, address target: String, vendorID: Int?, productID: Int?) throws -> Int {
@@ -139,39 +172,39 @@ struct BluetoothBatterySnapshot: Sendable {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let sections = root["SPBluetoothDataType"] as? [[String: Any]],
               !sections.isEmpty else { throw SystemBatteryError.invalidSnapshot }
-        func hex(_ value: Any?) -> Int? {
-            guard let value = value as? String, value.lowercased().hasPrefix("0x") else { return nil }
-            return Int(value.dropFirst(2), radix: 16)
-        }
-        func charge(_ value: Any?) -> Int? {
-            guard let raw = value as? String, raw.hasSuffix("%") else { return nil }
+        // A malformed field belongs to one device and must not poison the entire batch.
+        func charge(_ value: Any?) -> Result<Int, SystemBatteryError> {
+            guard let value else { return .failure(.noBattery) }
+            guard let raw = value as? String, raw.hasSuffix("%") else { return .failure(.invalidBattery) }
             let digits = raw.dropLast()
             guard !digits.isEmpty, digits.utf8.allSatisfy({ (48...57).contains($0) }),
-                  let value = Int(digits), (0...100).contains(value) else { return nil }
-            return value
+                  let number = Int(digits), (0...100).contains(number) else { return .failure(.invalidBattery) }
+            return .success(number)
         }
         for section in sections {
             guard let value = section["device_connected"] else { continue }
             guard let devices = value as? [[String: [String: Any]]] else { throw SystemBatteryError.invalidSnapshot }
             for device in devices {
                 for fields in device.values {
+                    let input = BluetoothInputRecord(fields: fields)
+                    inputs.append(input)
                     guard let raw = fields["device_address"] as? String, let key = Self.address(raw) else { continue }
                     // Keep duplicate entries even when one lacks battery information.
-                    connected[key, default: []].append(.init(vendor: hex(fields["device_vendorID"]),
-                        product: hex(fields["device_productID"]), percent: charge(fields["device_batteryLevelMain"])))
+                    connected[key, default: []].append(.init(vendor: input.vendorID, product: input.productID,
+                        percent: charge(fields["device_batteryLevelMain"])))
                 }
             }
         }
     }
 
     func percent(address target: String, vendorID: Int?, productID: Int?) throws -> Int {
-        guard let matches = connected[target] else { throw SystemBatteryError.disconnected }
+        guard let key = Self.address(target) else { throw SystemBatteryError.missingAddress }
+        guard let matches = connected[key] else { throw SystemBatteryError.snapshotMissing }
         guard matches.count == 1, let fields = matches.first else { throw SystemBatteryError.ambiguous }
         guard let vendorID, let productID, fields.vendor == vendorID, fields.product == productID else {
             throw SystemBatteryError.identityMismatch
         }
-        guard let value = fields.percent else { throw SystemBatteryError.noBattery }
-        return value
+        return try fields.percent.get()
     }
 }
 
@@ -179,14 +212,21 @@ struct BluetoothBatterySnapshot: Sendable {
 /// even while a second caller is awaiting the same snapshot.
 private actor BatteryBatchSnapshot {
     private var request: Task<BluetoothBatterySnapshot, any Error>?
+    private let scope: HIDReadScope?
+
+    init(scope: HIDReadScope?) { self.scope = scope }
 
     func load(using loader: any BluetoothSnapshotLoading) async throws -> BluetoothBatterySnapshot {
         try Task.checkCancellation()
-        let task = request ?? Task {
-            try Task.checkCancellation()
-            let data = try await loader.load()
-            try Task.checkCancellation()
-            return try BluetoothBatterySnapshot(data)
+        try HIDReadScope.current?.checkCancellation()
+        // The loader belongs to the whole action, not the device that happened to request it first.
+        let task = request ?? HIDReadScope.$current.withValue(scope) {
+            Task {
+                try Task.checkCancellation()
+                let data = try await loader.load()
+                try Task.checkCancellation()
+                return try BluetoothBatterySnapshot(data)
+            }
         }
         request = task
         return try await withTaskCancellationHandler {
@@ -213,6 +253,19 @@ public struct SystemBatteryService: SystemBatteryReadingService {
 
     static func failureKind(for error: any Error) -> ReadFailureKind { ReadFailureClassifier.classify(error) }
 
+    private func checkCancellation() throws {
+        try Task.checkCancellation()
+        try HIDReadScope.current?.checkCancellation()
+    }
+
+    private func loadSnapshot() async throws -> BluetoothBatterySnapshot {
+        try checkCancellation()
+        if let batchSnapshot { return try await batchSnapshot.load(using: loader) }
+        let data = try await loader.load()
+        try checkCancellation()
+        return try BluetoothBatterySnapshot(data)
+    }
+
     public func read(_ device: DeviceInfo) async -> SystemBatteryReading {
         var value: Int?
         var source: SystemBatterySource?
@@ -220,27 +273,45 @@ public struct SystemBatteryService: SystemBatteryReadingService {
         var failureKind: ReadFailureKind?
         var acquiredAt: Date?
         do {
-            try Task.checkCancellation()
+            try checkCancellation()
             let target = try resolver.resolve(device)
             if let percent = target.registryPercent {
                 value = percent; source = .hidRegistry
             } else {
-                guard let address = target.address else { throw SystemBatteryError.missingAddress }
-                let snapshot: BluetoothBatterySnapshot
-                if let batchSnapshot {
-                    snapshot = try await batchSnapshot.load(using: loader)
-                } else {
-                    snapshot = try BluetoothBatterySnapshot(await loader.load())
+                if device.interfaces.first?.hasBluetoothAddressConflict == true { throw SystemBatteryError.ambiguous }
+                guard device.interfaces.count == 1, device.interfaces.first?.hasCompleteIDs == true else {
+                    if target.invalidRegistryPercent { throw SystemBatteryError.invalidBattery }
+                    throw SystemBatteryError.missingIDs
                 }
-                try Task.checkCancellation()
-                value = try snapshot.percent(address: address, vendorID: device.vendorID, productID: device.productID)
-                // A disconnected/replaced interface must not receive an earlier OS snapshot.
+                guard let address = target.address.flatMap(BluetoothBatterySnapshot.address) else {
+                    if target.invalidRegistryPercent { throw SystemBatteryError.invalidBattery }
+                    throw SystemBatteryError.missingAddress
+                }
+                let result: Result<BluetoothBatterySnapshot, any Error>
+                do { result = .success(try await loadSnapshot()) }
+                catch is CancellationError { throw CancellationError() }
+                catch { result = .failure(error) }
+                try checkCancellation()
+                // Recheck the live node even if the snapshot lacks this device or could not be loaded.
                 let current = try resolver.resolve(device)
-                guard current.address == address else { throw SystemBatteryError.deviceChanged }
-                source = .macOSBluetoothSnapshot
-                acquiredAt = snapshot.acquiredAt
+                guard current.address.flatMap(BluetoothBatterySnapshot.address) == address else {
+                    throw SystemBatteryError.deviceChanged
+                }
+                if let percent = current.registryPercent {
+                    value = percent; source = .hidRegistry
+                } else {
+                    let snapshot = try result.get()
+                    do {
+                        value = try snapshot.percent(address: address, vendorID: device.vendorID, productID: device.productID)
+                    } catch let error as SystemBatteryError where (error == .noBattery || error == .snapshotMissing)
+                        && (current.invalidRegistryPercent || target.invalidRegistryPercent) {
+                        throw SystemBatteryError.invalidBattery
+                    }
+                    source = .macOSBluetoothSnapshot
+                    acquiredAt = snapshot.acquiredAt
+                }
             }
-            try Task.checkCancellation()
+            try checkCancellation()
         } catch {
             value = nil
             source = nil
@@ -253,9 +324,9 @@ public struct SystemBatteryService: SystemBatteryReadingService {
 }
 
 extension SystemBatteryService: BatteryBatchReaderProviding {
-    func makeBatchReader() -> any SystemBatteryReadingService {
+    func makeBatchReader(scope: HIDReadScope? = nil) -> any SystemBatteryReadingService {
         var scoped = self
-        scoped.batchSnapshot = BatteryBatchSnapshot()
+        scoped.batchSnapshot = BatteryBatchSnapshot(scope: scope)
         return scoped
     }
 }

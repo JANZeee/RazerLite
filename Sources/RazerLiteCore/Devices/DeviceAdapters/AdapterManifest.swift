@@ -76,11 +76,12 @@ public struct DeviceAdapterManifest: Codable, Equatable, Identifiable, Sendable 
     }
 
     public func matchesIdentity(_ device: DeviceInfo) -> Bool {
-        if id == AdapterManifestCatalog.externalBluetooth.id {
+        if usesSystemBattery {
             // One Bluetooth HID registry entry per target. No wildcard USB or private routes.
             guard device.interfaces.count == 1, let item = device.interfaces.first,
-                  !item.isRazer, item.isExternalInput, let transport = item.transport else { return false }
-            return HIDInterface.bluetoothTransports.contains(transport)
+                  !item.isVirtual, item.isBluetooth else { return false }
+            if id == AdapterManifestCatalog.externalBluetooth.id { return !item.isRazer && item.isExternalInput }
+            return item.isRazer && vendorIDs.contains(item.vendorID ?? -1)
         }
         if id == AdapterManifestCatalog.huntsman.id {
             return ObservedModelCatalog.lookup(device)?.productID == 0x02D8
@@ -192,7 +193,7 @@ public enum AdapterManifestCatalog {
 
     public static let bluetooth = DeviceAdapterManifest(
         id: DeviceReadBackend.macOSBluetoothBattery.rawValue, name: "Razer 蓝牙 HID · 系统电量", deviceKind: .unknown,
-        vendorIDs: [0x1532, 0x068E], productIDs: [], transports: ["Bluetooth", "Bluetooth Low Energy"], transportPrefix: "Bluetooth", fingerprint: nil,
+        vendorIDs: [0x1532, 0x068E], productIDs: [], transports: HIDInterface.bluetoothTransports, transportPrefix: nil, fingerprint: nil,
         firmwareScope: "仅使用 macOS 发布的属性，不查询设备固件或私有蓝牙协议。",
         sources: [.init(url: URL(string: "https://developer.apple.com/documentation/iokit/iohidmanager")!, revision: nil,
                         scope: "系统 HID 属性；电量缺失时按精确身份取得 macOS 蓝牙快照")],
@@ -203,7 +204,7 @@ public enum AdapterManifestCatalog {
         vendorIDs: [], productIDs: [], transports: HIDInterface.bluetoothTransports, transportPrefix: nil,
         fingerprint: nil, firmwareScope: "限单个外接蓝牙键鼠 HID 接口，仅查看系统电量。",
         sources: bluetooth.sources, features: [
-            feature("battery", .softwareTested, "仅在 macOS 提供可核对的电量时显示，未验证具体品牌或固件。",
+            feature("battery", .softwareTested, "仅显示可核对的 macOS 电量。VID/PID 不完整时限同一 HID 节点的属性，未验证具体品牌或固件。",
                     ["docs/SYSTEM_BATTERY.md"], samples: ["Tests/RazerLiteCoreTests/ExternalInputTests.swift"])
         ])
 

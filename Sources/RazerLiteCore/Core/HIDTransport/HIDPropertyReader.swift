@@ -3,13 +3,21 @@ import IOKit
 import IOKit.hid
 
 enum HIDPropertyReader {
+    static func productName(_ raw: String?) -> String {
+        guard let raw, !raw.isEmpty else { return "未命名 HID 设备" }
+        return raw
+    }
+
     static func read(_ device: IOHIDDevice) -> HIDInterface? {
         let service = IOHIDDeviceGetService(device)
         guard service != 0, let id = registryID(service) else { return nil }
         func number(_ key: String) -> Int? { (IOHIDDeviceGetProperty(device, key as CFString) as? NSNumber)?.intValue }
         func string(_ key: String) -> String? { IOHIDDeviceGetProperty(device, key as CFString) as? String }
         let ancestors = usbAncestors(service)
-        let product = string(kIOHIDProductKey) ?? "未命名 HID 设备"
+        let product = productName(string(kIOHIDProductKey))
+        let transport = string(kIOHIDTransportKey)
+        let identity = HIDInterface.bluetoothTransports.contains(transport ?? "")
+            ? BluetoothIdentity(property(service, "DeviceAddress") as? String) : nil
         let className = registryClass(service)
         let virtual = className.localizedCaseInsensitiveContains("virtual")
             || product.localizedCaseInsensitiveContains("virtual")
@@ -24,7 +32,7 @@ enum HIDPropertyReader {
             .flatMap { $0.count <= 65_535 ? HIDReportLayout.parse(Array($0)) : nil }
         let drivers = driverNames(service)
         return HIDInterface(id: id, vendorID: number(kIOHIDVendorIDKey), productID: number(kIOHIDProductIDKey),
-                            product: product, manufacturer: string(kIOHIDManufacturerKey), transport: string(kIOHIDTransportKey),
+                            product: product, manufacturer: string(kIOHIDManufacturerKey), transport: transport,
                             locationID: number(kIOHIDLocationIDKey), versionNumber: number(kIOHIDVersionNumberKey),
                             usbDeviceID: ancestors.deviceID, usbInterfaceNumber: ancestors.interfaceNumber,
                             usbDeviceRelease: ancestors.release, primaryUsagePage: number(kIOHIDPrimaryUsagePageKey),
@@ -33,7 +41,8 @@ enum HIDPropertyReader {
                             maxOutputReportSize: number(kIOHIDMaxOutputReportSizeKey),
                             maxFeatureReportSize: number(kIOHIDMaxFeatureReportSizeKey), registryClass: className,
                             observedDrivers: drivers, isVirtual: virtual,
-                            isBuiltIn: number(kIOHIDBuiltInKey).map { $0 != 0 }, reportLayout: layout)
+                            isBuiltIn: number(kIOHIDBuiltInKey).map { $0 != 0 }, reportLayout: layout,
+                            bluetoothIdentity: identity)
     }
 
     /// A topology-bound manual read can be queued behind other I/O. Rebuild the USB

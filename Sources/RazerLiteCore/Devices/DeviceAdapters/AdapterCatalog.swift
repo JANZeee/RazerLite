@@ -337,6 +337,8 @@ public enum AdapterCatalog {
         } else if let manifest, manifest.fingerprint != nil {
             connection = matched ? "控制接口符合已审查指纹；USB 接收器存在不保证无线外设在线。"
                 : "型号与 USB 连接已识别，但控制接口不匹配或存在歧义；私有查询未启用。"
+        } else if manifest?.usesSystemBattery == true, device.interfaces.first?.hasCompleteIDs == false {
+            connection = "VID/PID 不完整。仅可读取当前 HID 接口发布的系统电量。"
         } else if manifest != nil { connection = "使用系统蓝牙电量后端；按精确身份关联，不套用 USB 私有协议。" }
         else { connection = "仅显示系统属性与型号参考；此连接没有可执行私有查询适配器。" }
         return .init(adapterID: manifest?.id, adapterName: manifest?.name ?? (device.isVirtual ? "虚拟 HID · 仅诊断" : "通用 HID · 仅系统属性"),

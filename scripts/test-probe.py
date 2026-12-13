@@ -14,13 +14,13 @@ def run(*arguments):
 
 def is_razer(item):
     return item.get("vendorID") == 0x1532 or (
-        item.get("vendorID") == 0x068E and item.get("transport", "").startswith("Bluetooth"))
+        item.get("vendorID") == 0x068E and item.get("transport") in ("Bluetooth", "Bluetooth LE", "BluetoothLowEnergy", "Bluetooth Low Energy"))
 
 
 help_result = run("--help")
 assert help_result.returncode == 0 and all(option in help_result.stdout for option in (
     "--read-battery", "--read-batteries", "--read-dpi", "--read-keyboard-brightness",
-    "--read-huntsman-brightness")), "Rebuild the probe first"
+    "--read-huntsman-brightness", "--check-bluetooth")), "Rebuild the probe first"
 missing_dpi = ["--read-dpi", "--device-id", "razerlite-test-nonexistent-device"]
 cases = [
     (["--read-batteries", "--watch", "1"], "读取选项与 --watch 不能组合", False),
@@ -52,6 +52,9 @@ cases.extend((missing_dpi + [option], "一次选择一个读取后端", False) f
     "--read-mouse", "--read-battery", "--read-batteries", "--read-system-battery", "--read-polling-rate",
     "--read-charging", "--read-keyboard-battery", "--read-keyboard-charging", "--read-keyboard-brightness",
     "--read-huntsman-brightness"))
+cases.extend((["--check-bluetooth", *other], "仅可与 --include-inputs 组合", False)
+             for other in (["--watch", "1"], ["--all"], ["--device-id", "none"], ["--read-batteries"],
+                           ["--read-battery"], ["--read-system-battery"], ["--read-dpi"], ["--read-keyboard-brightness"]))
 for arguments, expected_error, discovery_allowed in cases:
     result = run(*arguments)
     assert result.returncode == 1 and not result.stdout and expected_error in result.stderr, (arguments, result)

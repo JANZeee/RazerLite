@@ -106,9 +106,9 @@ enum ReadFailureClassifier {
         switch error {
         case .unavailable: .unavailable
         case .deviceChanged, .disconnected: .disconnected
-        case .missingAddress, .noBattery: .notPublished
+        case .missingAddress, .missingIDs, .noBattery, .snapshotMissing: .notPublished
         case .identityMismatch: .protocolMismatch
-        case .invalidSnapshot, .ambiguous: .invalidData
+        case .invalidSnapshot, .invalidBattery, .ambiguous: .invalidData
         }
     }
 

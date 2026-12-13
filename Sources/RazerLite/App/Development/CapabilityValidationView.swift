@@ -20,6 +20,13 @@ struct CapabilityValidationView: View {
                     try session.manager.snapshotData().write(to: directory.appendingPathComponent("\(scenario.rawValue).json"))
                     for (name, scheme) in [("light", ColorScheme.light), ("dark", .dark)] {
                         if scenario == .mixedBrands {
+                            let check = try OfflineScenarioSession.bluetoothCheckFixture()
+                            let panel = VStack(alignment: .leading, spacing: 16) {
+                                Label("模拟数据 · 查找蓝牙键鼠", systemImage: "testtube.2").foregroundStyle(.orange)
+                                BluetoothInputResult(report: check, enableExternalInputs: {})
+                            }.padding(24).frame(width: 600).background(RazerTheme(scheme: scheme).canvas)
+                                .environment(\.colorScheme, scheme)
+                            try renderNative(panel, scheme: scheme, at: directory.appendingPathComponent("bluetooth-check-\(name).png"))
                             for device in session.manager.devices {
                                 try renderOverview(device, scheme: scheme, at: directory.appendingPathComponent("mixed-\(device.kind.rawValue)-\(name).png"))
                             }
