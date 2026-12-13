@@ -87,7 +87,8 @@ struct CapabilityValidationView: View {
                 try await validateExtraCards(in: directory)
                 try await validateBatteryDashboard(in: directory)
                 try await validateProfiles(in: directory)
-                try Data("Capabilities, Viper receiver states and side buttons, Reclusa shortcuts, Huntsman brightness and effect review and readback, battery dashboard, profile library, backup/recovery, previews and confirmation rendered with synthetic services only. Connection-check JSON is included. Native scrolling, disclosure, toolbar, menu and export interactions require separate verification.\n".utf8)
+                try await validateLightingProfiles(in: directory)
+                try Data("Capabilities, Viper receiver states and side buttons, Reclusa shortcuts, Huntsman brightness and effect review and readback, battery dashboard, offline lighting presets, profile library, backup/recovery, previews and confirmation rendered with synthetic services only. Connection-check JSON is included. Native scrolling, disclosure, toolbar, menu and export interactions require separate verification.\n".utf8)
                     .write(to: directory.appendingPathComponent("success.txt"))
             } catch {
                 try? Data(error.localizedDescription.utf8).write(to: directory.appendingPathComponent("error.txt"))
@@ -228,6 +229,14 @@ struct CapabilityValidationView: View {
               manager.batterySummary(for: fresh) == nil else { throw CocoaError(.coderInvalidValue) }
         let idle = await session.operationLog
         try workspace.loadProfile(night, at: destination, manager: manager, profiles: profiles)
+        try await validateMenuNavigation(fresh, workspace: workspace)
+        guard await session.operationLog == idle else { throw CocoaError(.coderInvalidValue) }
+    }
+
+    /// Trigger the same local preview intent used by MenuBarView and mount the real detail view.
+    @MainActor private func validateMenuNavigation(_ fresh: DeviceInfo, workspace: AppWorkspace) async throws {
+        let manager = session.manager, profiles = session.profiles
+        let idle = await session.operationLog
         let route = DeviceDetailView(device: fresh, manager: manager, profiles: profiles, workspace: workspace)
         let host = NSHostingView(rootView: route.frame(width: 730, height: 600))
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize),
@@ -242,6 +251,80 @@ struct CapabilityValidationView: View {
         try await Task.sleep(for: .milliseconds(200))
         guard workspace.navigationRequest == nil, await session.operationLog == idle,
               manager.batterySummary(for: fresh) == nil else { throw CocoaError(.coderInvalidValue) }
+    }
+
+    @MainActor private func validateLightingProfiles(in directory: URL) async throws {
+        await session.load(.mixedBrands)
+        let manager = session.manager, profiles = session.profiles
+        let suite = "RazerLite.lighting-profile-validation.\(UUID())"
+        guard manager.isSimulation, let defaults = UserDefaults(suiteName: suite),
+              let keyboard = manager.physicalDevices.first(where: { $0.productID == 0x02D8 }),
+              let destination = manager.profileDestination(for: keyboard) else { throw CocoaError(.coderInvalidValue) }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let workspace = AppWorkspace(preferences: AppPreferences(defaults: defaults))
+        let idle = await session.operationLog
+        let effect = HuntsmanEffect.breathing(.init(red: 15, green: 195, blue: 133))
+        let night = try profiles.create(name: "夜读", target: .huntsmanSignatureUSB, brightnessPercent: 28, effect: effect)
+        let wave = try profiles.create(name: "波浪", target: .huntsmanSignatureUSB, effect: .wave(left: false))
+        let portable = try profiles.exportData(for: [night, wave])
+        try portable.write(to: directory.appendingPathComponent("lighting-presets.json"))
+        let checked = try profiles.inspectImport(portable)
+        let recovery = try profiles.previewRecovery()
+        guard checked.items.map(\.action) == [.skip, .skip], recovery.profiles.contains(where: { $0.id == night.id })
+        else { throw CocoaError(.coderInvalidValue) }
+        try workspace.loadProfile(night, at: destination, manager: manager, profiles: profiles)
+        guard let preview = workspace.navigationRequest?.preview, preview.destination == destination,
+              workspace.navigationRequest?.page == .profiles else { throw CocoaError(.coderInvalidValue) }
+        try await validateMenuNavigation(keyboard, workspace: workspace)
+
+        func shot(_ content: some View, _ slug: String, _ scheme: ColorScheme) throws {
+            let view = VStack(alignment: .leading, spacing: 0) {
+                Label("离线模拟 · 本地预设", systemImage: "testtube.2").font(.caption).foregroundStyle(.orange)
+                    .padding(.leading, 28).padding(.top, 16)
+                content
+            }.background(RazerTheme(scheme: scheme).canvas).tint(RazerTheme(scheme: scheme).accent)
+                .environment(\.colorScheme, scheme)
+            let appearance = scheme == .dark ? "dark" : "light"
+            try renderNative(view, scheme: scheme, at: directory.appendingPathComponent("lighting-\(slug)-\(appearance).png"))
+        }
+
+        func page(_ slug: String, _ scheme: ColorScheme) throws {
+            let state = DeviceDetailState()
+            state.page = .profiles
+            state.preview = preview
+            try shot(DevicePageContent(device: keyboard, logs: [], state: state, telemetry: nil,
+                     dpiManager: manager, profiles: profiles).padding(28).frame(width: 700), slug, scheme)
+        }
+
+        for scheme in [ColorScheme.light, .dark] {
+            try shot(LocalProfileEditor(profile: nil, initialTarget: .huntsmanSignatureUSB, initialEffect: effect) { _ in }, "draft", scheme)
+            try shot(LocalProfileEditor(profile: night) { _ in }, "editor", scheme)
+            try shot(LocalProfileEditor(profile: wave) { _ in }, "wave", scheme)
+            try shot(LocalProfileImportSheet(profiles: profiles, preview: checked) { _ in }, "import", scheme)
+            try shot(JSONExportSheet.profiles(profiles, only: night, simulation: true), "export", scheme)
+            try shot(ProfileRecoverySheet(preview: recovery) { }, "recovery", scheme)
+            try shot(LocalProfileLibraryView(profiles: profiles, manager: manager, workspace: workspace)
+                .frame(width: 700, height: 520), "library", scheme)
+            try page("unread", scheme)
+        }
+        guard await session.operationLog == idle, manager.huntsmanEffectReadouts.isEmpty,
+              manager.keyboardBrightnessReadouts.isEmpty else { throw CocoaError(.coderInvalidValue) }
+        await manager.refreshProfileReadings(at: destination)
+        for scheme in [ColorScheme.light, .dark] { try page("preview", scheme) }
+        let expected = idle + ["brightness:\(keyboard.id)", "effect:\(keyboard.id)"]
+        guard await session.operationLog == expected else { throw CocoaError(.coderInvalidValue) }
+        let review = try await preview.prepare(.effect(effect), in: manager, profiles: profiles)
+        guard case .effect(let plan) = review.change, plan.target == effect, await session.operationLog == expected
+        else { throw CocoaError(.coderInvalidValue) }
+        try await review.confirm(in: manager, profiles: profiles)
+        guard let readings = manager.profileReadings(at: destination), readings.effect == effect,
+              readings.brightnessPercent == 60, manager.brightnessWriteResults.isEmpty,
+              manager.effectWriteResults[keyboard.id]?.outcome == .verified else { throw CocoaError(.coderInvalidValue) }
+        try page("effect-verified", .dark)
+        let saved = try profiles.saveReadings(readings, name: "已读取灯光", at: destination, manager: manager)
+        guard saved.brightnessPercent == 60, saved.effect == effect, !preview.isCurrent(in: manager, profiles: profiles),
+              await session.operationLog == expected + ["effect:\(keyboard.id)", "applyEffect:\(keyboard.id)", "effect:\(keyboard.id)"]
+        else { throw CocoaError(.coderInvalidValue) }
     }
 
     @MainActor private func validateDamagedLibrary(_ directory: URL, workspace: AppWorkspace) throws {

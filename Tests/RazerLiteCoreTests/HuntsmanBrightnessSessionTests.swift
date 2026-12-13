@@ -23,7 +23,7 @@ struct HuntsmanBrightnessSessionTests {
         #expect(manager.huntsmanConnection(for: mouse) == nil)
         #expect(manager.huntsmanBrightnessTarget(for: mouse) == nil)
         #expect(manager.huntsmanBrightnessTarget(for: keyboard) == nil)
-        #expect(manager.profileDestination(for: keyboard) == nil)
+        #expect(manager.profileDestination(for: keyboard) != nil)
 
         await manager.readKeyboardBrightness(for: id)
         let target = try #require(manager.huntsmanBrightnessTarget(for: keyboard))

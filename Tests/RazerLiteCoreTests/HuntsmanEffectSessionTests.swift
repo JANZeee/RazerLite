@@ -134,6 +134,24 @@ import Testing
         #expect(controller.reads == 1 && controller.submissions.isEmpty && manager.effectWriteResults.isEmpty)
     }
 
+    @Test func revokedConfirmationCannotReportThePreviousSuccess() async throws {
+        let session = try EffectSession()
+        let manager = session.manager, id = session.id
+        defer { manager.stop() }
+        let before = try await session.read()
+        let first = try #require(session.prepare(before))
+        await manager.confirmHuntsmanEffect(for: id, planID: first.id)
+        let reading = try #require(manager.effectWriteResults[id]?.readback)
+        let second = try #require(manager.prepareHuntsmanEffect(for: session.device, connection: session.connection,
+                                                               before: reading, target: .spectrum))
+        second.invalidate()
+        await manager.confirmHuntsmanEffect(for: id, planID: second.id)
+        let result = try #require(manager.effectWriteResults[id])
+        #expect(result.outcome == .notSent && result.target == .spectrum && result.readback == nil)
+        #expect(session.controller.submissions == [first.id] && manager.pendingEffectChanges.isEmpty)
+        #expect(manager.huntsmanEffectReadouts[id] == reading)
+    }
+
     @Test func confirmationIsExclusiveAndPublishesOnlyOneVerifiedReadback() async throws {
         let session = try EffectSession()
         let manager = session.manager, controller = session.controller, id = session.id

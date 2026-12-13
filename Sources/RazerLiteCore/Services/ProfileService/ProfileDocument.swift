@@ -14,7 +14,7 @@ extension Decoder {
         let raw = try container(keyedBy: ProfileJSONKey.self)
         for key in raw.allKeys {
             guard Key(stringValue: key.stringValue) != nil else { throw ProfileLibraryError.unknownField }
-            // Missing settings are omitted in both schemas. An explicit null is ambiguous.
+            // Missing settings are omitted in every schema. An explicit null is ambiguous.
             guard try !raw.decodeNil(forKey: key) else { throw ProfileLibraryError.invalidImportFile }
         }
         return try container(keyedBy: keyedBy)
@@ -22,7 +22,7 @@ extension Decoder {
 }
 
 public struct DeviceProfileExport: Codable, Equatable, Sendable {
-    public static let schemaVersion = 2
+    public static let schemaVersion = 3
     public static let maximumDataBytes = 1_048_576
     public let schemaVersion: Int
     public let exportedAt: Date
@@ -88,16 +88,16 @@ struct ProfileLibrary: Codable, Equatable, Sendable {
         try container.encode(selectedProfileIDs, forKey: .selectedProfileIDs)
     }
 
-    /// Empty and DPI-only documents stay readable by v1. The first extension
-    /// upgrades the whole document, so older readers cannot drop a rate silently.
+    /// Both exports and local libraries use the oldest compatible schema.
+    /// A Huntsman brightness-only profile still introduces a new device target.
     static func version(for profiles: [DeviceProfile]) -> Int {
-        profiles.contains { $0.brightnessPercent != nil || $0.pollingHertz != nil }
-            ? DeviceProfileExport.schemaVersion : 1
+        if profiles.contains(where: { $0.target == .huntsmanSignatureUSB }) { return 3 }
+        return profiles.contains { $0.brightnessPercent != nil || $0.pollingHertz != nil } ? 2 : 1
     }
 
     static func decodeProfiles<Key: CodingKey>(_ container: KeyedDecodingContainer<Key>, forKey key: Key,
                                                version: Int) throws -> [DeviceProfile] {
-        guard version == 1 || version == DeviceProfileExport.schemaVersion else {
+        guard (1...DeviceProfileExport.schemaVersion).contains(version) else {
             throw ProfileLibraryError.unsupportedSchema(version)
         }
         var values = try container.nestedUnkeyedContainer(forKey: key)

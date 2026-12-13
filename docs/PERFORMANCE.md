@@ -64,7 +64,14 @@ xcrun swift scripts/measure-profiles.swift --also-hidden
 
 窗口出现后预热 5 秒，通过 `measure-native.py` 采样 30 秒。传入 `--also-hidden` 则请求隐藏该应用，等候 5 秒后再采样 30 秒。采样前后检查窗口是否仍存在且符合预期显示状态，期间不锁定前台。结果位于 `build/profile-window-<pid>.json` 和 `build/profile-hidden-<pid>.json`。隐藏保留已打开的窗口和内容。验证关闭主窗口、仅菜单栏常驻的开销仍应使用本文开头的步骤。
 
-见 [0.19.0 的测量数据和限制](PHASE019_PROFILES.md#资源采样)。
+可选 `--lighting` 会在两款旧预设之外加入[四项示例](examples/Huntsman-Lighting.json)，在临时目录生成含 6 个预设的格式 3 档案。省略该选项时仍用两项格式 2 预设。脚本不触碰用户的档案。若窗口、进程或测试文件状态与预期不一致，丢弃该轮样本。所有性能测试均应独立于构建运行。
+
+```sh
+xcrun swift scripts/measure-profiles.swift --lighting --also-hidden --seconds 20
+xcrun swift scripts/measure-profiles.swift --lighting --also-hidden --cycles 3 --seconds 12
+```
+
+详见 [0.22.0 灯光预设采样](PHASE022_LIGHTING_PROFILES.md#资源采样)和 [0.19.0 的测量数据与限制](PHASE019_PROFILES.md#资源采样)。
 
 ## 反复显示与隐藏
 

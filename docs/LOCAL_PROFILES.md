@@ -1,5 +1,7 @@
 # 本地档案
 
+0.22.0 新增 [Huntsman Signature Edition USB 亮度与灯效预设](PHASE022_LIGHTING_PROFILES.md)。在「本地档案 → 管理 → 导入」选择[示例 JSON](examples/Huntsman-Lighting.json)，即可离线查看四款预设。通过行末菜单「仅导出此预设」可单独分享。包含此型号的库使用格式 3。请先导出旧库并退出旧版，再用新版本编辑。选择预设仅打开本次连接的比较页，未确认时不应用到设备。
+
 0.19.1 新增[本地备份与恢复](PHASE0191_RECOVERY.md)，入口为「本地档案 → 管理」。
 
 自 0.19.0 起，Viper 支持当前档 X/Y 与回报率，Reclusa 支持亮度与回报率。当前的使用方式、兼容范围和导入规则见[键鼠预设说明](PHASE019_PROFILES.md)。下文保留早期记录。

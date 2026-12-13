@@ -371,7 +371,7 @@ struct DevicePageContent: View {
                 if let dpiManager {
                     HuntsmanBrightnessPanel(device: device, manager: dpiManager) { state.page = .information }
                     if let connection = dpiManager.huntsmanConnection(for: device) {
-                        HuntsmanEffectPanel(device: device, manager: dpiManager, connection: connection).id(connection)
+                        HuntsmanEffectPanel(device: device, manager: dpiManager, profiles: profiles, connection: connection).id(connection)
                     }
                 }
                 HuntsmanLightingShortcuts()

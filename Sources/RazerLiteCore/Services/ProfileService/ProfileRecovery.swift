@@ -33,7 +33,7 @@ public struct ProfileRecoveryPreview: Sendable, Identifiable {
                 // A future library or an export must never be silently downgraded.
                 if let object = try? JSONSerialization.jsonObject(with: original) as? [String: Any] {
                     if let version = object["schemaVersion"] {
-                        guard let value = version as? Int, [1, 2].contains(value) else {
+                        guard let value = version as? Int, (1...DeviceProfileExport.schemaVersion).contains(value) else {
                             throw ProfileLibraryError.incompatibleLibrary
                         }
                     }
@@ -42,7 +42,7 @@ public struct ProfileRecoveryPreview: Sendable, Identifiable {
                     }
                 }
                 if let failure = error as? ProfileLibraryError,
-                   failure == .unknownField || failure == .unsupportedTarget {
+                   failure == .unknownField || failure == .unsupportedTarget || failure == .invalidEffect {
                     throw ProfileLibraryError.incompatibleLibrary
                 }
                 current = .damaged

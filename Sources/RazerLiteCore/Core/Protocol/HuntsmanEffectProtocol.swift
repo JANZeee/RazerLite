@@ -17,7 +17,7 @@ public struct LightingRGB: Codable, Equatable, Hashable, Sendable {
 
 /// Names describe the wire ID. The keyboard's own 0F/81 response determines
 /// its advertised effects. An unknown ID is preserved, never reinterpreted.
-public struct HuntsmanEffect: Equatable, Codable, Sendable {
+public struct HuntsmanEffect: Hashable, Codable, Sendable {
     public let id: UInt8
     public let flags: UInt8
     public let rate: UInt8

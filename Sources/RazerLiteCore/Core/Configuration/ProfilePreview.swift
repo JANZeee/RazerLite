@@ -15,6 +15,7 @@ extension ProfileDeviceTarget {
         switch kind {
         case .viperV4ProDPI: ReviewedUSBRoute.matches(device, route: .viperV4)
         case .reclusaMini65USB: ReviewedUSBRoute.matches(device, route: .reclusaReceiver)
+        case .huntsmanSignatureUSB: HuntsmanLightingAdapter.controlInterface(in: device) != nil
         }
     }
 }
@@ -22,12 +23,14 @@ extension ProfileDeviceTarget {
 public enum ProfileSetting: Hashable, Sendable {
     case dpi(x: Int, y: Int)
     case brightness(Int)
+    case effect(HuntsmanEffect)
     case polling(Int)
 
     public var title: String {
         switch self {
         case .dpi: "当前档 DPI"
         case .brightness: "键盘亮度"
+        case .effect: "背光灯效"
         case .polling: "回报率"
         }
     }
@@ -36,6 +39,7 @@ public enum ProfileSetting: Hashable, Sendable {
         switch self {
         case let .dpi(x, y): x == y ? "\(x) DPI" : "\(x) / \(y) DPI"
         case let .brightness(percent): "\(percent)%"
+        case let .effect(value): value.description
         case let .polling(rate): "\(rate) Hz"
         }
     }
@@ -46,6 +50,7 @@ extension DeviceProfile {
         var items: [ProfileSetting] = []
         if let x, let y { items.append(.dpi(x: x, y: y)) }
         if let brightnessPercent { items.append(.brightness(brightnessPercent)) }
+        if let effect { items.append(.effect(effect)) }
         if let pollingHertz { items.append(.polling(pollingHertz)) }
         return items
     }
@@ -64,11 +69,31 @@ public struct ProfileReadings: Equatable, Sendable {
     public let brightnessPercent: Int?
     public let pollingHertz: Int?
     public let target: ProfileDeviceTarget
+    // Distinguish identical values read from different attachments when saving.
+    let connection: UUID
+    let brightnessReading: KeyboardBrightnessReading?
+    // Keep the original response: unknown effects may be displayed, never saved
+    // as a known preset. The capability list belongs to this exact observation.
+    let effectReading: HuntsmanEffectReading?
+    /// The separate lighting panel can still show the previous observation.
+    /// It may not be compared, saved or reviewed as part of this capture.
+    public let previousEffectDate: Date?
+    public var effect: HuntsmanEffect? { effectReading?.effect }
+    public var editableEffect: HuntsmanEffect? { effectReading?.canReview == true ? effect : nil }
+    public var editableBrightness: Int? {
+        guard let brightnessPercent, target.brightnessRange?.contains(brightnessPercent) == true else { return nil }
+        return brightnessPercent
+    }
+
+    public func acceptsEffect(_ value: HuntsmanEffect) -> Bool {
+        effectReading?.canReview == true && value.reviewed && effectReading?.supported?.contains(value.id) == true
+    }
 
     public func current(for setting: ProfileSetting) -> ProfileSetting? {
         switch setting {
         case .dpi: dpi.map { .dpi(x: $0.current.x, y: $0.current.y) }
         case .brightness: brightnessPercent.map { .brightness($0) }
+        case .effect: effect.map { .effect($0) }
         case .polling: pollingHertz.map { .polling($0) }
         }
     }
@@ -80,25 +105,37 @@ public struct ProfileReadings: Equatable, Sendable {
     }
 
     public var editableRate: Int? { pollingHertz.flatMap { target.supportedRates.contains($0) ? $0 : nil } }
-    public var canSave: Bool { editableDPI != nil || brightnessPercent != nil || editableRate != nil }
+    public var canSave: Bool { editableDPI != nil || editableBrightness != nil || editableRate != nil || editableEffect != nil }
 }
 
 extension DeviceManager {
     public func profileReadings(at destination: ProfileDestination) -> ProfileReadings? {
         let device = destination.device
         guard profileDestination(for: device) == destination,
-              let model = ProfileDeviceTarget(device: device),
-              let interface = PollingRateControlService.controlInterface(in: device) else { return nil }
+              let model = ProfileDeviceTarget(device: device) else { return nil }
+        let fields = profileFields(for: device.id)
+        if model == .huntsmanSignatureUSB {
+            let brightness = fields.contains(.brightness) ? huntsmanBrightnessTarget(for: device)?.reading : nil
+            let lighting = huntsmanEffectReadouts[device.id].flatMap { reading in
+                reading.matches(device) && reading.hasValue ? reading : nil
+            }
+            return ProfileReadings(dpi: nil, brightnessPercent: brightness?.percent, pollingHertz: nil,
+                                   target: model, connection: destination.connection, brightnessReading: brightness,
+                                   effectReading: fields.contains(.effect) ? lighting : nil,
+                                   previousEffectDate: fields.contains(.effect) ? nil : lighting?.readAt)
+        }
+        guard let interface = PollingRateControlService.controlInterface(in: device) else { return nil }
         let mouse = mouseReadouts[device.id]
         let lighting = keyboardBrightnessReadouts[device.id]
         let polling = pollingReadouts[device.id]
-        let fields = profileFields(for: device.id)
         let dpi = fields.contains(.dpi) && model == .viperV4ProDPI && mouse?.interfaceID == interface.id &&
             mouse?.issues.contains(where: { $0.field == "dpi" || $0.field == "interface" }) == false ? mouse?.dpi : nil
         let percent = fields.contains(.brightness) && model == .reclusaMini65USB && lighting?.interfaceID == interface.id &&
             lighting?.hasValue == true ? lighting?.percent : nil
         let rate = fields.contains(.polling) && polling?.interfaceID == interface.id && polling?.issue == nil ? polling?.configuredHertz : nil
-        return ProfileReadings(dpi: dpi, brightnessPercent: percent, pollingHertz: rate, target: model)
+        return ProfileReadings(dpi: dpi, brightnessPercent: percent, pollingHertz: rate, target: model,
+                               connection: destination.connection, brightnessReading: percent == nil ? nil : lighting,
+                               effectReading: nil, previousEffectDate: nil)
     }
 
     /// Opening a settings page is not a retry. A previous attempt (even one
@@ -111,10 +148,29 @@ extension DeviceManager {
         await readSettings(at: destination, onlyMissing: false)
     }
 
+    /// A comparison row can request its own baseline without touching the other setting.
+    public func refreshLightingProfileField(_ setting: ProfileSetting, at destination: ProfileDestination) async {
+        let device = destination.device
+        guard !Task.isCancelled, profileDestination(for: device) == destination,
+              huntsmanConnection(for: device) == destination.connection, !isDeviceBusy(device.id) else { return }
+        switch setting {
+        case .brightness: await readKeyboardBrightness(for: device.id)
+        case .effect: await readHuntsmanEffect(for: device, connection: destination.connection)
+        default: return
+        }
+    }
+
     private func readSettings(at destination: ProfileDestination, onlyMissing: Bool) async {
         let device = destination.device
         guard !Task.isCancelled, profileDestination(for: device) == destination,
               let model = ProfileDeviceTarget(device: device) else { return }
+        // No implicit reads on wired Huntsman. Explicit capture stops at the first failure.
+        if model == .huntsmanSignatureUSB {
+            guard !onlyMissing, !isDeviceBusy(device.id), await queryKeyboardBrightness(for: device.id, capturingLighting: true),
+                  !Task.isCancelled, profileDestination(for: device) == destination else { return }
+            await readHuntsmanEffect(for: device, connection: destination.connection)
+            return
+        }
         if onlyMissing {
             guard await waitUntilAvailable(for: device.id) else { return }
         }
@@ -131,6 +187,7 @@ extension DeviceManager {
             switch model.kind {
             case .viperV4ProDPI: guard await queryMouseDPI(for: device.id) else { return }
             case .reclusaMini65USB: guard await queryKeyboardBrightness(for: device.id) else { return }
+            case .huntsmanSignatureUSB: return
             }
         }
         guard !Task.isCancelled, !isDeviceBusy(device.id),
@@ -161,7 +218,7 @@ extension ProfileService {
             throw ProfileLibraryError.profileDoesNotMatchDevice
         }
         return try save(name: name, for: device, x: readings.editableDPI?.x, y: readings.editableDPI?.y,
-                        brightnessPercent: readings.brightnessPercent, pollingHertz: readings.editableRate)
+                        brightnessPercent: readings.editableBrightness, pollingHertz: readings.editableRate, effect: readings.editableEffect)
     }
 }
 

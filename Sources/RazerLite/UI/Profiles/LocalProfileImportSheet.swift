@@ -119,7 +119,7 @@ struct LocalProfileImportSheet: View {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(item.profile.name).fontWeight(.medium).lineLimit(2).textSelection(.enabled)
                                     Text(item.profile.target.displayName).font(.caption).foregroundStyle(.secondary)
-                                    Text(item.profile.settingsTitle).font(.callout).monospacedDigit()
+                                    LocalProfileSummary(profile: item.profile).font(.callout)
                                 }
                                 Spacer(minLength: 6)
                                 actionBadge(item.action).fixedSize()

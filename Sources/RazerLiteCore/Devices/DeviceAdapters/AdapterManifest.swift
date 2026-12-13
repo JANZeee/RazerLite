@@ -198,6 +198,8 @@ public enum AdapterManifestCatalog {
                     ["docs/PHASE020_HUNTSMAN.md"], samples: ["Tests/RazerLiteCoreTests/HuntsmanBrightnessControlTests.swift"]),
             feature("effect", .hardwareValidated, "本机 02D8 有线、USB 版本属性 0x0101 曾读回 05 背光区的 10 个灯效编号，配置 1 为常亮 #FFC182。仅验证配置读取，未核实可见效果或设置。",
                     ["docs/HUNTSMAN_EFFECT_PROTOCOL.md", "docs/PHASE021_CONFIGURATION.md"], samples: ["Tests/RazerLiteCoreTests/HuntsmanEffectReadTests.swift"]),
+            feature("localProfiles", .softwareTested, "本地保存配置 1 的亮度和已核对的背光灯效。预览不查询设备，两项分别确认。真实设备设置仍待验证。",
+                    ["docs/PHASE022_LIGHTING_PROFILES.md"], samples: ["Tests/RazerLiteCoreTests/HuntsmanProfileCaptureTests.swift"]),
             feature("rgb", .simulationTested, "仅限 02D8 配置 1 的 05 背光区。可选单色常亮、单色呼吸、光谱循环、横向波浪，依设备读回的能力限定。需逐次确认，写入、可见效果及持久性尚未真机验证。",
                     ["docs/HUNTSMAN_EFFECT_PROTOCOL.md", "docs/PHASE021_CONFIGURATION.md"], samples: ["Tests/RazerLiteCoreTests/HuntsmanEffectControlTests.swift"])
         ])

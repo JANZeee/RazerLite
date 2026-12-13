@@ -2,6 +2,11 @@ import SwiftUI
 import RazerLiteCore
 
 @MainActor private final class EffectDraft: ObservableObject {
+    struct Preset: Identifiable {
+        let id = UUID()
+        let effect: HuntsmanEffect
+    }
+    @Published var preset: Preset?
     @Published var review: HuntsmanEffectPlan?
     @Published var notice: String?
     var queued: UUID?
@@ -11,6 +16,7 @@ import RazerLiteCore
 struct HuntsmanEffectPanel: View {
     let device: DeviceInfo
     @ObservedObject var manager: DeviceManager
+    @ObservedObject var profiles: ProfileService
     let connection: UUID
     @Environment(\.colorScheme) private var scheme
     @StateObject private var draft = EffectDraft()
@@ -30,7 +36,10 @@ struct HuntsmanEffectPanel: View {
                     Image(systemName: "paintpalette").font(.system(size: 23, weight: .light))
                         .foregroundStyle(RazerTheme(scheme: scheme).accent).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 5) {
-                        Text("背光灯效").font(.headline)
+                        HStack(spacing: 8) {
+                            Text("背光灯效").font(.headline)
+                            SmallBadge(title: "设置待实测")
+                        }
                         Text("配置 1 · RGB").font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 4)
@@ -45,7 +54,10 @@ struct HuntsmanEffectPanel: View {
                 }
                 if let reading {
                     if reading.canReview, let effect = reading.effect {
-                        EffectEditor(effect: effect, reading: reading) { next in
+                        EffectEditor(effect: effect, reading: reading, save: { next in
+                            guard !busy, profiles.canModify else { return }
+                            draft.preset = .init(effect: next)
+                        }, canSave: profiles.canModify) { next in
                             guard !busy else { return }
                             draft.review = manager.prepareHuntsmanEffect(for: device, connection: connection,
                                                                        before: reading, target: next)
@@ -71,6 +83,14 @@ struct HuntsmanEffectPanel: View {
                     Label(result.message, systemImage: result.outcome == .verified ? "checkmark.circle" : "exclamationmark.circle")
                         .font(.callout).foregroundStyle(.secondary)
                 }
+            }
+        }
+        .sheet(item: $draft.preset) { preset in
+            LocalProfileEditor(profile: nil, initialTarget: .huntsmanSignatureUSB, initialEffect: preset.effect) { value in
+                try profiles.create(name: value.name, target: value.target,
+                                    brightnessPercent: value.brightnessPercent, effect: value.effect)
+                draft.preset = nil
+                draft.notice = "已存入本地档案「\(value.name)」。"
             }
         }
         .sheet(item: Binding(get: { draft.review }, set: { value in
@@ -118,15 +138,6 @@ struct HuntsmanEffectPanel: View {
     }
 }
 
-private extension LightingRGB {
-    var color: Color { Color(.sRGB, red: Double(red) / 255, green: Double(green) / 255, blue: Double(blue) / 255) }
-    init?(_ color: Color) {
-        guard let rgb = NSColor(color).usingColorSpace(.sRGB) else { return nil }
-        func byte(_ value: CGFloat) -> UInt8 { UInt8((min(1, max(0, value)) * 255).rounded()) }
-        self.init(red: byte(rgb.redComponent), green: byte(rgb.greenComponent), blue: byte(rgb.blueComponent))
-    }
-}
-
 private struct EffectLabel: View {
     let effect: HuntsmanEffect
     var body: some View {
@@ -139,34 +150,17 @@ private struct EffectLabel: View {
     }
 }
 
-@MainActor private final class EffectSelection: ObservableObject {
-    @Published var id: UInt8
-    @Published var left: Bool
-    @Published var color: LightingRGB
-
-    init(_ original: HuntsmanEffect) {
-        id = original.id
-        left = original.flags != 2
-        color = original.colors.first ?? .init(red: 255, green: 255, blue: 255)
-    }
-
-    var target: HuntsmanEffect? {
-        switch id {
-        case 1: .solid(color)
-        case 2: .breathing(color)
-        case 3: .spectrum
-        case 4: .wave(left: left)
-        default: nil
-        }
-    }
-}
-
 private struct EffectEditor: View {
     @StateObject private var selection: EffectSelection
     let reading: HuntsmanEffectReading
+    let save: (HuntsmanEffect) -> Void
+    let canSave: Bool
     let review: (HuntsmanEffect) -> Void
 
-    init(effect: HuntsmanEffect, reading: HuntsmanEffectReading, review: @escaping (HuntsmanEffect) -> Void) {
+    init(effect: HuntsmanEffect, reading: HuntsmanEffectReading, save: @escaping (HuntsmanEffect) -> Void,
+         canSave: Bool, review: @escaping (HuntsmanEffect) -> Void) {
+        self.save = save
+        self.canSave = canSave
         _selection = StateObject(wrappedValue: EffectSelection(effect))
         self.reading = reading
         self.review = review
@@ -175,23 +169,14 @@ private struct EffectEditor: View {
     var body: some View {
         let choices = (reading.supported ?? []).filter { (1...4).contains($0) }.sorted()
         VStack(alignment: .leading, spacing: 12) {
-            Picker("目标灯效", selection: $selection.id) {
-                ForEach(choices, id: \.self) { id in Text(HuntsmanEffect.title(for: id)).tag(id) }
-            }.labelsHidden().pickerStyle(.segmented)
+            EffectModePicker(selection: selection, choices: choices)
             HStack(spacing: 10) {
-                if selection.id == 1 || selection.id == 2 {
-                    ColorPicker("颜色", selection: Binding(get: { selection.color.color }, set: {
-                        if let rgb = LightingRGB($0) { selection.color = rgb }
-                    }), supportsOpacity: false).labelsHidden().fixedSize()
-                    Text(selection.color.hex).font(.system(.callout, design: .monospaced))
-                } else if selection.id == 4 {
-                    Picker("方向", selection: $selection.left) {
-                        Text("向左").tag(true)
-                        Text("向右").tag(false)
-                    }.pickerStyle(.segmented).fixedSize()
-                }
+                EffectParameters(selection: selection)
                 Spacer(minLength: 5)
-                SmallBadge(title: "设置待实测")
+                Button("存为预设…") {
+                    if let effect = selection.target { save(effect) }
+                }.disabled(!canSave || selection.target == nil)
+                    .help("将当前选择保存到本地，不更改键盘。")
                 Button("检查变更…") {
                     if let target = selection.target, reading.allows(target) { review(target) }
                 }.disabled(selection.target.map { reading.allows($0) } != true)

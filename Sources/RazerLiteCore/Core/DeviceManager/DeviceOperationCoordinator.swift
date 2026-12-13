@@ -22,13 +22,14 @@ enum DeviceOperation: Sendable {
         switch self {
         case .mouse, .mouseDPI, .dpiPrepare, .dpiApply: .dpi
         case .keyboardBrightness, .brightnessPrepare, .brightnessApply: .brightness
+        case .huntsmanEffect, .effectApply: .effect
         case .polling, .pollingPrepare, .pollingApply: .polling
         default: nil
         }
     }
 }
 
-enum ProfileField: Hashable { case dpi, brightness, polling }
+enum ProfileField: Hashable { case dpi, brightness, effect, polling }
 
 struct DeviceOperationTicket: Sendable {
     let id = UUID()
@@ -78,6 +79,12 @@ final class DeviceOperationCoordinator {
         return session.connection
     }
     func profileFields(for id: String) -> Set<ProfileField> { sessions[id]?.profileFields ?? [] }
+
+    /// A new multi-field capture cannot inherit a value if it stops before that field.
+    func invalidateProfileField(_ field: ProfileField, for ticket: DeviceOperationTicket) {
+        guard isCurrent(ticket), sessions[ticket.deviceID]?.connection == ticket.connection else { return }
+        sessions[ticket.deviceID]?.profileFields.remove(field)
+    }
 
     /// Returns IDs whose session changed, so callers can discard cached values too.
     @discardableResult

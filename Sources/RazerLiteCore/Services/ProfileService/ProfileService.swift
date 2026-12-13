@@ -17,6 +17,7 @@ public enum ProfileLibraryError: Error, LocalizedError, Equatable, Sendable {
     case invalidName
     case invalidDPI
     case invalidBrightness
+    case invalidEffect
     case invalidPollingRate
     case emptyProfile
     case unknownField
@@ -42,7 +43,8 @@ public enum ProfileLibraryError: Error, LocalizedError, Equatable, Sendable {
         case .unsupportedTarget: "该设备或连接方式尚不支持本地档案。"
         case .invalidName: "档案名称不能为空、不能换行，且最多 48 个字符。"
         case .invalidDPI: "档案 DPI 必须在 100–50000 之间，且为 50 的整数倍。"
-        case .invalidBrightness: "仅支持 Reclusa Mini 65% 的 0–100% 亮度。"
+        case .invalidBrightness: "Reclusa Mini 65% 的亮度范围为 0–100%，Huntsman Signature Edition 为 1–100%。"
+        case .invalidEffect: "此档案的灯效或参数不受支持。Huntsman 支持单色常亮、单色呼吸、光谱循环和横向波浪。"
         case .invalidPollingRate: "目标设备不支持所选回报率。"
         case .emptyProfile: "请至少选择一项要保存的设置。"
         case .unknownField: "档案含有此版本无法识别的字段，已停止载入。"
@@ -121,19 +123,19 @@ public final class ProfileService: ObservableObject {
 
     @discardableResult
     public func save(name: String, for device: DeviceInfo, x: Int? = nil, y: Int? = nil,
-                     brightnessPercent: Int? = nil, pollingHertz: Int? = nil) throws -> DeviceProfile {
+                     brightnessPercent: Int? = nil, pollingHertz: Int? = nil, effect: HuntsmanEffect? = nil) throws -> DeviceProfile {
         guard let target = ProfileDeviceTarget(device: device) else { throw ProfileLibraryError.unsupportedTarget }
         let profile = try DeviceProfile(name: name, target: target, x: x, y: y,
-                                        brightnessPercent: brightnessPercent, pollingHertz: pollingHertz)
+                                        brightnessPercent: brightnessPercent, pollingHertz: pollingHertz, effect: effect)
         return try insert(profile, selectLocally: true)
     }
 
     /// An offline target value, never a claim about any connected device's state.
     @discardableResult
     public func create(name: String, target: ProfileDeviceTarget, x: Int? = nil, y: Int? = nil,
-                       brightnessPercent: Int? = nil, pollingHertz: Int? = nil) throws -> DeviceProfile {
+                       brightnessPercent: Int? = nil, pollingHertz: Int? = nil, effect: HuntsmanEffect? = nil) throws -> DeviceProfile {
         let profile = try DeviceProfile(name: name, target: target, x: x, y: y,
-                                        brightnessPercent: brightnessPercent, pollingHertz: pollingHertz)
+                                        brightnessPercent: brightnessPercent, pollingHertz: pollingHertz, effect: effect)
         return try insert(profile, selectLocally: false)
     }
 
@@ -148,10 +150,10 @@ public final class ProfileService: ObservableObject {
 
     @discardableResult
     public func update(_ profile: DeviceProfile, name: String, x: Int? = nil, y: Int? = nil,
-                       brightnessPercent: Int? = nil, pollingHertz: Int? = nil) throws -> DeviceProfile {
+                       brightnessPercent: Int? = nil, pollingHertz: Int? = nil, effect: HuntsmanEffect? = nil) throws -> DeviceProfile {
         let index = try currentIndex(for: profile)
         let updated = try DeviceProfile(id: profile.id, name: name, target: profile.target, x: x, y: y,
-            brightnessPercent: brightnessPercent, pollingHertz: pollingHertz,
+            brightnessPercent: brightnessPercent, pollingHertz: pollingHertz, effect: effect,
             createdAt: library.profiles[index].createdAt, updatedAt: Date())
         var candidate = library
         candidate.profiles[index] = updated
@@ -171,7 +173,7 @@ public final class ProfileService: ObservableObject {
         }
         let name = String(profile.name.prefix(DeviceProfile.maximumNameLength - suffix.count)) + suffix
         return try create(name: name, target: profile.target, x: profile.x, y: profile.y,
-                          brightnessPercent: profile.brightnessPercent, pollingHertz: profile.pollingHertz)
+                          brightnessPercent: profile.brightnessPercent, pollingHertz: profile.pollingHertz, effect: profile.effect)
     }
 
     private func currentIndex(for profile: DeviceProfile) throws -> Int {
@@ -202,6 +204,13 @@ public final class ProfileService: ObservableObject {
 
     public func exportData(for profiles: [DeviceProfile]) throws -> Data {
         try DeviceProfileExport(profiles: profiles).jsonData()
+    }
+
+    /// The item selected in the row menu is the only one the user chose to share.
+    public func exportSingleProfile(_ profile: DeviceProfile) throws -> Data {
+        try checkStorage()
+        let index = try currentIndex(for: profile)
+        return try exportData(for: [library.profiles[index]])
     }
 
     @discardableResult
@@ -245,7 +254,7 @@ public final class ProfileService: ObservableObject {
             items.append(.init(profile: profile, action: conflict ? .copy : .add))
             candidate.profiles.append(try DeviceProfile(id: conflict ? UUID() : profile.id,
                 name: profile.name, target: profile.target, x: profile.x, y: profile.y,
-                brightnessPercent: profile.brightnessPercent, pollingHertz: profile.pollingHertz,
+                brightnessPercent: profile.brightnessPercent, pollingHertz: profile.pollingHertz, effect: profile.effect,
                 createdAt: profile.createdAt, updatedAt: Date()))
         }
         let added = candidate.profiles.count - library.profiles.count

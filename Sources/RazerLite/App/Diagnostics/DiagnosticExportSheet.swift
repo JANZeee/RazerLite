@@ -86,7 +86,7 @@ private final class DiagnosticExportSheetState: ObservableObject {
 /// validation. The output path and filename remain visible until the user
 /// explicitly presses Save.
 struct JSONExportSheet: View {
-    enum Kind { case diagnostics, profiles }
+    enum Kind { case diagnostics, profiles(String?) }
     let snapshotData: () throws -> Data
     var simulation = false
     var kind = Kind.diagnostics
@@ -97,14 +97,32 @@ struct JSONExportSheet: View {
 
     private var theme: RazerTheme { RazerTheme(scheme: scheme) }
 
+    static func profiles(_ library: ProfileService, only profile: DeviceProfile?, simulation: Bool) -> Self {
+        Self(snapshotData: {
+            if let profile { return try library.exportSingleProfile(profile) }
+            return try library.exportData(for: library.profiles)
+        }, simulation: simulation, kind: .profiles(profile?.name))
+    }
+
+    private var caption: (title: String, detail: String, prefix: String) {
+        switch kind {
+        case .diagnostics:
+            (simulation ? "导出模拟诊断" : "导出诊断",
+             simulation ? "模拟数据，仅用于界面与流程检查，不代表硬件验证。" : "JSON 包含设备名称、接口和当前读数，分享前请检查个人信息。",
+             "diagnostics")
+        case .profiles(let name):
+            (simulation ? "导出模拟预设" : "导出本地预设",
+             name.map { "仅导出「\($0)」，不包含其他预设。" } ?? "导出全部本地预设，不包含设备会话或写入许可。",
+             name == nil ? "profiles" : "profile")
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             VStack(alignment: .leading, spacing: 7) {
-                Label(kind == .profiles ? simulation ? "导出模拟预设" : "导出本地预设"
-                      : simulation ? "导出模拟诊断" : "导出诊断", systemImage: "square.and.arrow.up")
+                Label(caption.title, systemImage: "square.and.arrow.up")
                     .font(.system(size: 22, weight: .semibold))
-                Text(simulation ? "模拟数据，仅用于界面与流程检查，不代表硬件验证。"
-                     : kind == .profiles ? "导出全部本地预设，不包含设备会话或写入许可。" : "JSON 包含设备名称、接口和当前读数，分享前请检查个人信息。")
+                Text(caption.detail)
                     .font(.system(size: 12)).foregroundStyle(.secondary)
             }
 
@@ -132,7 +150,7 @@ struct JSONExportSheet: View {
         .padding(28)
         .frame(width: 620)
         .onAppear {
-            let prefix = kind == .profiles ? "profiles" : "diagnostics"
+            let prefix = caption.prefix
             state.reset(prefix: simulation ? "simulation-\(prefix)" : prefix)
         }
     }

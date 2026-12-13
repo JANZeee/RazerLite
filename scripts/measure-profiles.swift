@@ -43,6 +43,7 @@ func isAlive(_ pid: pid_t) -> Bool { kill(pid, 0) == 0 || errno != ESRCH }
 struct Options {
     var processOnly = false
     var hidden = false
+    var lighting = false
     var cycles = 1
     var seconds = 30
 
@@ -52,6 +53,7 @@ struct Options {
             switch flag {
             case "--process-only": processOnly = true
             case "--also-hidden": hidden = true
+            case "--lighting": lighting = true
             case "--cycles":
                 guard let arg = args.next(), let n = Int(arg), (1...20).contains(n) else { throw CocoaError(.coderInvalidValue) }
                 cycles = n
@@ -104,7 +106,20 @@ struct Options {
         else { value["brightnessPercent"] = 25 }
         return value
     }
-    let fixture = try JSONSerialization.data(withJSONObject: ["schemaVersion": 2, "profiles": profiles])
+    var testProfiles = profiles
+    if options.lighting {
+        let sample = root.appendingPathComponent("docs/examples/Huntsman-Lighting.json")
+        guard let presets = try JSONSerialization.jsonObject(with: Data(contentsOf: sample)) as? [String: Any],
+              presets["schemaVersion"] as? Int == 3,
+              let rows = presets["profiles"] as? [[String: Any]], rows.count == 4 else {
+            throw CocoaError(.coderInvalidValue)
+        }
+        testProfiles.append(contentsOf: rows)
+    }
+    let fixture = try JSONSerialization.data(withJSONObject: [
+        "schemaVersion": options.lighting ? 3 : 2, "profiles": testProfiles
+    ])
+    print("Isolated profiles: \(testProfiles.count), lighting: \(options.lighting).")
     try fixture.write(to: file)
     let launch = NSWorkspace.OpenConfiguration()
     launch.createsNewApplicationInstance = true
@@ -166,17 +181,21 @@ struct Options {
                 print("Request visibility \(visible) returned \(sent).")
             }
             try await Task.sleep(for: .seconds(5))
-            func verifyState() throws {
-                guard isAlive(pid), hasMainWindow(pid, visible: false), hasMainWindow(pid) == visible,
-                      try Data(contentsOf: file) == fixture else {
-                    print("Unexpected state for cycle \(cycle), \(state). Discard this sample.")
+            func verifyState(_ phase: String) throws {
+                let alive = isAlive(pid)
+                let present = hasMainWindow(pid, visible: false)
+                let onScreen = hasMainWindow(pid)
+                let unchanged = (try? Data(contentsOf: file)) == fixture
+                guard alive, present, onScreen == visible, unchanged else {
+                    print("Discard cycle \(cycle) \(state), \(phase) sampling. Alive \(alive), " +
+                          "window present \(present), on screen \(onScreen), profiles unchanged \(unchanged).")
                     throw CocoaError(.userCancelled)
                 }
             }
-            try verifyState()
+            try verifyState("before")
             try run("/usr/bin/env", ["python3", "scripts/measure-native.py", String(pid),
                                      "--seconds", String(options.seconds), "--output", output.path])
-            try verifyState()
+            try verifyState("after")
             guard let result = try JSONSerialization.jsonObject(with: Data(contentsOf: output)) as? [String: Any],
                   let processKey = result["identity"] as? NSArray,
                   identity == nil || identity == processKey,

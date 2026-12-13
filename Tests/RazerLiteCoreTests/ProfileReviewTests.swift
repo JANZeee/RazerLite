@@ -201,7 +201,13 @@ import Testing
         #expect(throws: ProfileLibraryError.profileDoesNotMatchDevice) {
             try s.profiles.preview(p, at: destination, manager: manager)
         }
-        for scenario in [OfflineScenario.mixedBrands, .keyboard, .bluetooth, .unknown] {
+        await s.load(.mixedBrands)
+        let huntsman = try target(s, keyboard: true)
+        #expect(throws: ProfileLibraryError.profileDoesNotMatchDevice) {
+            try s.profiles.preview(p, at: huntsman, manager: s.manager)
+        }
+        #expect(s.manager.devices.filter { s.manager.profileDestination(for: $0) != nil } == [huntsman.device])
+        for scenario in [OfflineScenario.keyboard, .bluetooth, .unknown] {
             await s.load(scenario)
             #expect(s.manager.devices.allSatisfy { s.manager.profileDestination(for: $0) == nil })
         }

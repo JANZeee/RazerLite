@@ -7,11 +7,15 @@ import RazerLiteCore
     @Published var review: ProfileReview?
     @Published var checking: ProfileSetting?
     var checkTask: Task<Void, Never>?
+    var readTask: Task<Void, Never>?
+    var queuedConfirmation: ProfileReview?
 
     func dismissReview(_ manager: DeviceManager) {
         checkTask?.cancel()
         checkTask = nil
         checking = nil
+        queuedConfirmation?.cancel(in: manager)
+        queuedConfirmation = nil
         review?.cancel(in: manager)
         review = nil
     }
@@ -40,6 +44,7 @@ struct ProfileLibraryView: View {
 
     var body: some View {
         let options = profiles.profiles(for: device)
+        let presented = state.review
         let readings = manager.profileReadings(at: destination)
         VStack(alignment: .leading, spacing: 16) {
             HStack {
@@ -63,6 +68,7 @@ struct ProfileLibraryView: View {
                 Label(profiles.lastError ?? "未能载入本地档案。", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
             } else if let selected = active, let readings {
                 ProfileComparisonCard(preview: selected, readings: readings, busy: busy, checking: state.checking,
+                                      onRead: { read($0, for: selected) },
                                       onCheck: { check($0, preview: selected) },
                                       onEditDPI: { onEditDPI(selected.profile) })
             } else if preview != nil {
@@ -74,9 +80,16 @@ struct ProfileLibraryView: View {
             if let readings { captureCard(readings) }
         }
         .sheet(item: Binding(get: { state.review }, set: { value in
-            if value == nil { state.dismissReview(manager) }
+            if value == nil, let presented, state.review?.id == presented.id { state.dismissReview(manager) }
         })) { review in
             confirmation(review)
+        }
+        .task(id: presented?.id) {
+            guard let presented else { return }
+            do { try await Task.sleep(for: presented.remainingValidity) } catch { return }
+            guard !Task.isCancelled, state.review?.id == presented.id else { return }
+            state.dismissReview(manager)
+            state.feedback = "确认已过期，请重新检查。"
         }
         .onChange(of: reviewID) { id in
             if id == nil, state.review != nil { state.dismissReview(manager) }
@@ -85,7 +98,10 @@ struct ProfileLibraryView: View {
             state.dismissReview(manager)
             if id != nil { state.feedback = nil }
         }
-        .onDisappear { state.dismissReview(manager) }
+        .onDisappear {
+            state.readTask?.cancel()
+            state.dismissReview(manager)
+        }
     }
 
     private func captureCard(_ readings: ProfileReadings) -> some View {
@@ -95,12 +111,16 @@ struct ProfileLibraryView: View {
                     Label("本次连接的读数", systemImage: "tray.and.arrow.down").font(.system(size: 13, weight: .medium))
                     Spacer()
                     Button {
+                        guard !busy else { return }
                         state.feedback = nil
-                        Task { await manager.refreshProfileReadings(at: destination) }
+                        state.readTask?.cancel()
+                        state.readTask = Task { await manager.refreshProfileReadings(at: destination) }
                     } label: {
-                        Label("读取设置", systemImage: "arrow.clockwise")
+                        Label(readings.target == .huntsmanSignatureUSB ? "读取亮度与灯效" : "读取设置",
+                              systemImage: "arrow.clockwise")
                     }.disabled(busy)
-                    .help(device.kind == .keyboard ? "只查询亮度与回报率" : "只查询 DPI 与回报率")
+                    .help(readings.target == .huntsmanSignatureUSB ? "仅查询配置 1，亮度未读到时停止" :
+                        device.kind == .keyboard ? "只查询亮度与回报率" : "只查询 DPI 与回报率")
                 }
                 HStack(spacing: 16) {
                     if readings.target == .viperV4ProDPI {
@@ -109,14 +129,45 @@ struct ProfileLibraryView: View {
                                 invalid: readings.dpi != nil && readings.editableDPI == nil,
                                 issue: manager.mouseReadouts[device.id]?.issues.first { $0.field != "battery" }?.message)
                     } else {
-                        current("亮度", value: readings.brightnessPercent.map { "\($0)%" }, invalid: false,
+                        current("亮度", value: readings.brightnessPercent.map { "\($0)%" },
+                                invalid: readings.brightnessPercent != nil && readings.editableBrightness == nil,
                                 issue: manager.keyboardBrightnessReadouts[device.id]?.issue?.message)
                     }
                     Divider().frame(height: 18)
-                    current("回报率", value: readings.pollingHertz.map { "\($0) Hz" },
-                            invalid: readings.pollingHertz != nil && readings.editableRate == nil,
-                            issue: manager.pollingReadouts[device.id]?.issue?.message)
+                    if readings.target == .huntsmanSignatureUSB {
+                        current("灯效", value: readings.effect?.description,
+                                invalid: readings.effect != nil && readings.editableEffect == nil,
+                                issue: manager.huntsmanEffectReadouts[device.id]?.issue?.message)
+                    } else {
+                        current("回报率", value: readings.pollingHertz.map { "\($0) Hz" },
+                                invalid: readings.pollingHertz != nil && readings.editableRate == nil,
+                                issue: manager.pollingReadouts[device.id]?.issue?.message)
+                    }
                     Spacer(minLength: 0)
+                }
+                if readings.target == .huntsmanSignatureUSB {
+                    if let issue = manager.keyboardBrightnessReadouts[device.id]?.issue {
+                        Label("亮度 · " + issue.message, systemImage: "exclamationmark.circle").font(.caption)
+                    }
+                    if let date = readings.previousEffectDate, !busy {
+                        HStack {
+                            Label("本轮未读取灯效，上次读数（\(date.formatted(date: .abbreviated, time: .standard))）不保存。",
+                                  systemImage: "clock").font(.caption).foregroundStyle(.secondary)
+                            Button("单独读取灯效") {
+                                guard !busy else { return }
+                                state.feedback = nil
+                                state.readTask?.cancel()
+                                state.readTask = Task { @MainActor in
+                                    guard !Task.isCancelled, manager.profileDestination(for: device) == destination,
+                                          let connection = manager.huntsmanConnection(for: device) else { return }
+                                    await manager.readHuntsmanEffect(for: device, connection: connection)
+                                }
+                            }.controlSize(.small)
+                        }
+                    }
+                    if let issue = manager.huntsmanEffectReadouts[device.id]?.issue {
+                        Label("灯效 · " + issue.message, systemImage: "exclamationmark.circle").font(.caption)
+                    }
                 }
                 if readings.canSave {
                     HStack {
@@ -147,12 +198,22 @@ struct ProfileLibraryView: View {
             Text(title).foregroundStyle(.secondary)
             Text(value ?? (issue == nil ? "未读取" : "读取失败")).monospacedDigit()
             if invalid { Text("不保存").foregroundStyle(.orange) }
-        }.font(.callout).help(issue ?? (invalid ? "设备原值超出可设置范围，不会取整保存。" : title))
+        }.font(.callout).help(issue ?? (invalid ? "当前值超出可设置范围，不会存入预设。" : title))
     }
 
     private func perform(_ action: () throws -> Void) {
         state.feedback = nil
         do { try action() } catch { state.feedback = error.localizedDescription }
+    }
+
+    private func read(_ setting: ProfileSetting, for selected: DeviceProfilePreview) {
+        guard !busy, active == selected else { return }
+        state.feedback = nil
+        state.readTask?.cancel()
+        state.readTask = Task { @MainActor in
+            guard !Task.isCancelled, active == selected else { return }
+            await manager.refreshLightingProfileField(setting, at: destination)
+        }
     }
 
     private func check(_ setting: ProfileSetting, preview selected: DeviceProfilePreview) {
@@ -173,11 +234,16 @@ struct ProfileLibraryView: View {
 
     @ViewBuilder private func confirmation(_ review: ProfileReview) -> some View {
         let suffix = DeviceDashboard.suffix(for: device, in: manager.physicalDevices)
-        let cancel = { state.dismissReview(manager) }
+        let cancel = {
+            if state.review?.id == review.id { state.dismissReview(manager) }
+        }
         let confirm = {
             if state.review?.id == review.id {
+                state.queuedConfirmation = review
                 state.review = nil
                 Task { @MainActor in
+                    guard state.queuedConfirmation?.id == review.id else { return }
+                    state.queuedConfirmation = nil
                     guard active == review.preview else { review.cancel(in: manager); return }
                     do {
                         try await review.confirm(in: manager, profiles: profiles)
@@ -191,6 +257,8 @@ struct ProfileLibraryView: View {
             DPIConfirmationView(plan: plan, suffix: suffix, isSimulation: manager.isSimulation, onCancel: cancel, onConfirm: confirm)
         case .brightness(let plan):
             BrightnessConfirmationView(plan: plan, suffix: suffix, isSimulation: manager.isSimulation, onCancel: cancel, onConfirm: confirm)
+        case .effect(let plan):
+            EffectConfirmationView(plan: plan, suffix: suffix, simulation: manager.isSimulation, onCancel: cancel, onConfirm: confirm)
         case .polling(let plan):
             PollingRateConfirmationView(plan: plan, suffix: suffix, isSimulation: manager.isSimulation, onCancel: cancel, onConfirm: confirm)
         }
@@ -202,6 +270,7 @@ struct ProfileLibraryView: View {
         switch review.change {
         case .dpi: return manager.dpiErrors[id] ?? manager.dpiWriteResults[id]?.message ?? unknown
         case .brightness: return manager.brightnessWriteErrors[id] ?? manager.brightnessWriteResults[id]?.message ?? unknown
+        case .effect: return manager.effectWriteResults[id]?.message ?? unknown
         case .polling: return manager.pollingWriteErrors[id] ?? manager.pollingWriteResults[id]?.message ?? unknown
         }
     }
@@ -212,6 +281,7 @@ struct ProfileComparisonCard: View {
     let readings: ProfileReadings
     let busy: Bool
     let checking: ProfileSetting?
+    let onRead: (ProfileSetting) -> Void
     let onCheck: (ProfileSetting) -> Void
     let onEditDPI: () -> Void
     @Environment(\.colorScheme) private var scheme
@@ -235,21 +305,44 @@ struct ProfileComparisonCard: View {
                         Label(setting.title, systemImage: symbol(setting)).frame(width: 108, alignment: .leading)
                         Spacer(minLength: 0)
                         if current != setting {
-                            Text(current?.value ?? "未读取").foregroundStyle(.secondary)
+                            settingValue(current).foregroundStyle(.secondary)
                             Image(systemName: "arrow.right").font(.caption).foregroundStyle(.secondary)
                         }
-                        Text(setting.value).fontWeight(.medium)
+                        settingValue(setting).fontWeight(.medium)
                         Spacer(minLength: 0)
                         if current == setting {
                             Label("读数一致", systemImage: "checkmark.circle").foregroundStyle(accent).frame(width: 100)
+                        } else if readings.target == .huntsmanSignatureUSB && current == nil {
+                            Button("读取" + (isEffect(setting) ? "灯效" : "亮度")) { onRead(setting) }
+                                .disabled(busy).frame(width: 100)
+                        } else if case let .effect(effect) = setting, !readings.acceptsEffect(effect) {
+                            Text("仅可预览").foregroundStyle(.secondary).frame(width: 100)
+                                .help("当前参数或设备报告的灯效清单不支持此变更。")
                         } else {
                             Button(checking == setting ? "检查中…" : "检查变更…") { onCheck(setting) }
                                 .disabled(busy).frame(width: 100).accessibilityLabel("检查\(setting.title)变更")
                         }
                     }.font(.system(size: 12)).monospacedDigit()
                 }
-                Text("只修改单独确认的项目。写入前会重新读取设备。").font(.caption).foregroundStyle(.secondary)
+                Text(readings.target == .huntsmanSignatureUSB
+                     ? "配置 1 · 亮度和灯效分别确认。设备写入待实测。"
+                     : "只修改单独确认的项目。写入前会重新读取设备。").font(.caption).foregroundStyle(.secondary)
             }
+        }
+    }
+
+    private func isEffect(_ setting: ProfileSetting) -> Bool {
+        if case .effect = setting { return true }
+        return false
+    }
+
+    private func settingValue(_ setting: ProfileSetting?) -> some View {
+        HStack(spacing: 5) {
+            if case let .effect(effect) = setting, let color = effect.colors.first {
+                Circle().fill(color.color).frame(width: 11, height: 11)
+                    .overlay(Circle().strokeBorder(.primary.opacity(0.18))).accessibilityHidden(true)
+            }
+            Text(setting?.value ?? "未读取").fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -257,6 +350,7 @@ struct ProfileComparisonCard: View {
         switch setting {
         case .dpi: "scope"
         case .brightness: "sun.max"
+        case .effect: "paintpalette"
         case .polling: "waveform.path"
         }
     }

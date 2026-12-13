@@ -6,10 +6,12 @@ public struct ProfileDeviceTarget: Codable, Equatable, Hashable, Sendable {
     public enum Kind: String, Codable, Sendable {
         case viperV4ProDPI = "viper-v4-pro-dpi"
         case reclusaMini65USB = "reclusa-mini-65-usb"
+        case huntsmanSignatureUSB = "huntsman-signature-usb"
     }
 
     public static let viperV4ProDPI = Self(.viperV4ProDPI)
     public static let reclusaMini65USB = Self(.reclusaMini65USB)
+    public static let huntsmanSignatureUSB = Self(.huntsmanSignatureUSB)
     public let kind: Kind
     public let vendorID: Int
     public let productID: Int
@@ -19,6 +21,7 @@ public struct ProfileDeviceTarget: Codable, Equatable, Hashable, Sendable {
         switch kind {
         case .viperV4ProDPI: "Viper V4 Pro · USB"
         case .reclusaMini65USB: "Reclusa Mini 65% · USB"
+        case .huntsmanSignatureUSB: "Huntsman Signature Edition · USB"
         }
     }
 
@@ -26,6 +29,15 @@ public struct ProfileDeviceTarget: Codable, Equatable, Hashable, Sendable {
         switch kind {
         case .viperV4ProDPI: PollingRateRoute.viperV4.supportedRates
         case .reclusaMini65USB: PollingRateRoute.reclusaReceiver.supportedRates
+        case .huntsmanSignatureUSB: []
+        }
+    }
+
+    public var brightnessRange: ClosedRange<Int>? {
+        switch kind {
+        case .viperV4ProDPI: nil
+        case .reclusaMini65USB: 0...100
+        case .huntsmanSignatureUSB: 1...100
         }
     }
 
@@ -36,6 +48,7 @@ public struct ProfileDeviceTarget: Codable, Equatable, Hashable, Sendable {
         switch kind {
         case .viperV4ProDPI: productID = 0x00E6
         case .reclusaMini65USB: productID = 0x02F5
+        case .huntsmanSignatureUSB: productID = 0x02D8
         }
     }
 
@@ -47,6 +60,10 @@ public struct ProfileDeviceTarget: Codable, Equatable, Hashable, Sendable {
     }
 
     public init?(device: DeviceInfo) {
+        if HuntsmanLightingAdapter.controlInterface(in: device) != nil {
+            self = .huntsmanSignatureUSB
+            return
+        }
         guard let (route, control) = PollingRateRoute.resolve(device),
               let parent = control.usbDeviceID, parent != 0,
               device.interfaces.allSatisfy({ $0.usbDeviceID == parent && !$0.isVirtual && $0.isBuiltIn != true }) else {
@@ -76,7 +93,7 @@ public struct ProfileDeviceTarget: Codable, Equatable, Hashable, Sendable {
     public func matches(_ device: DeviceInfo) -> Bool { ProfileDeviceTarget(device: device) == self }
 }
 
-/// An omitted field means leave it alone. Zero brightness is an explicit target.
+/// An omitted field means leave it alone. Zero brightness is explicit and Reclusa-only.
 public struct DeviceProfile: Codable, Equatable, Identifiable, Sendable {
     public static let maximumNameLength = 48
     public let id: UUID
@@ -86,11 +103,13 @@ public struct DeviceProfile: Codable, Equatable, Identifiable, Sendable {
     public let y: Int?
     public let brightnessPercent: Int?
     public let pollingHertz: Int?
+    private let storedEffect: ProfileEffect?
+    public var effect: HuntsmanEffect? { storedEffect?.value }
     public let createdAt: Date
     public let updatedAt: Date
 
     public init(id: UUID = UUID(), name: String, target: ProfileDeviceTarget, x: Int? = nil, y: Int? = nil,
-                brightnessPercent: Int? = nil, pollingHertz: Int? = nil,
+                brightnessPercent: Int? = nil, pollingHertz: Int? = nil, effect: HuntsmanEffect? = nil,
                 createdAt: Date = Date(), updatedAt: Date = Date()) throws {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.count <= Self.maximumNameLength, name.rangeOfCharacter(from: .newlines) == nil else {
@@ -102,15 +121,16 @@ public struct DeviceProfile: Codable, Equatable, Identifiable, Sendable {
                 throw ProfileLibraryError.invalidDPI
             }
         }
-        if let brightnessPercent {
-            guard target == .reclusaMini65USB, (0...100).contains(brightnessPercent) else {
-                throw ProfileLibraryError.invalidBrightness
-            }
+        if let brightnessPercent, target.brightnessRange?.contains(brightnessPercent) != true {
+            throw ProfileLibraryError.invalidBrightness
         }
         if let pollingHertz, !target.supportedRates.contains(pollingHertz) {
             throw ProfileLibraryError.invalidPollingRate
         }
-        guard x != nil || brightnessPercent != nil || pollingHertz != nil else {
+        if let effect, (target != .huntsmanSignatureUSB || !effect.reviewed) {
+            throw ProfileLibraryError.invalidEffect
+        }
+        guard x != nil || brightnessPercent != nil || pollingHertz != nil || effect != nil else {
             throw ProfileLibraryError.emptyProfile
         }
         self.id = id
@@ -120,17 +140,19 @@ public struct DeviceProfile: Codable, Equatable, Identifiable, Sendable {
         self.y = y
         self.brightnessPercent = brightnessPercent
         self.pollingHertz = pollingHertz
+        self.storedEffect = effect.map { ProfileEffect(value: $0) }
         self.createdAt = createdAt
         self.updatedAt = updatedAt
     }
 
     func hasSameContent(as other: DeviceProfile) -> Bool {
         name == other.name && target == other.target && x == other.x && y == other.y
-            && brightnessPercent == other.brightnessPercent && pollingHertz == other.pollingHertz
+            && brightnessPercent == other.brightnessPercent && pollingHertz == other.pollingHertz && effect == other.effect
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, name, target, x, y, brightnessPercent, pollingHertz, createdAt, updatedAt
+        case storedEffect = "effect"
     }
 
     public init(from decoder: any Decoder) throws {
@@ -142,6 +164,7 @@ public struct DeviceProfile: Codable, Equatable, Identifiable, Sendable {
                       y: container.decodeIfPresent(Int.self, forKey: .y),
                       brightnessPercent: container.decodeIfPresent(Int.self, forKey: .brightnessPercent),
                       pollingHertz: container.decodeIfPresent(Int.self, forKey: .pollingHertz),
+                      effect: container.decodeIfPresent(ProfileEffect.self, forKey: .storedEffect)?.value,
                       createdAt: container.decode(Date.self, forKey: .createdAt),
                       updatedAt: container.decode(Date.self, forKey: .updatedAt))
     }

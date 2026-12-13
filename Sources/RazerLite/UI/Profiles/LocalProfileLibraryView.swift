@@ -3,20 +3,46 @@ import RazerLiteCore
 
 private enum LibrarySheet: Identifiable {
     case recovery(ProfileRecoveryPreview)
-    case editor(DeviceProfile?), target(DeviceProfile, [ProfileDestination]), importing, exporting
+    case editor(DeviceProfile?), target(DeviceProfile, [ProfileDestination]), importing, exporting(DeviceProfile?)
     var id: String {
         switch self {
         case let .recovery(preview): preview.id.uuidString
         case .editor: "editor"
         case .target: "target"
         case .importing: "import"
-        case .exporting: "export"
+        case .exporting(let profile): "export-" + (profile?.id.uuidString ?? "all")
         }
     }
 }
 
 extension ProfileDeviceTarget {
-    var localProfileIcon: String { self == .reclusaMini65USB ? "keyboard" : "computermouse" }
+    static let editorTargets: [Self] = [.viperV4ProDPI, .reclusaMini65USB, .huntsmanSignatureUSB]
+
+    var localProfileIcon: String { self == .viperV4ProDPI ? "computermouse" : "keyboard" }
+
+    fileprivate var filterTitle: String {
+        switch kind {
+        case .viperV4ProDPI: "Viper"
+        case .reclusaMini65USB: "Reclusa"
+        case .huntsmanSignatureUSB: "Huntsman"
+        }
+    }
+}
+
+/// Keep the exact color value visible alongside the swatch in every local summary.
+struct LocalProfileSummary: View {
+    let profile: DeviceProfile
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if let color = profile.effect?.colors.first {
+                Circle().fill(color.color).frame(width: 12, height: 12)
+                    .overlay(Circle().strokeBorder(.primary.opacity(0.18)))
+                    .accessibilityHidden(true)
+            }
+            Text(profile.settingsTitle).monospacedDigit().fixedSize(horizontal: false, vertical: true)
+        }
+    }
 }
 
 @MainActor
@@ -69,7 +95,7 @@ struct LocalProfileLibraryView: View {
                     Spacer()
                     Menu {
                         Button("导入…") { state.sheet = .importing }.disabled(!profiles.canModify)
-                        Button("导出全部…") { state.sheet = .exporting }.disabled(profiles.profiles.isEmpty)
+                        Button("导出全部…") { state.sheet = .exporting(nil) }.disabled(profiles.profiles.isEmpty)
                         Divider()
                         Button("重新载入", action: reload)
                         Button("恢复备份…", action: previewBackup)
@@ -127,10 +153,12 @@ struct LocalProfileLibraryView: View {
                 LocalProfileEditor(profile: profile, initialTarget: state.target ?? .viperV4ProDPI) { draft in
                     if let profile {
                         try profiles.update(profile, name: draft.name, x: draft.x, y: draft.y,
-                                            brightnessPercent: draft.brightnessPercent, pollingHertz: draft.pollingHertz)
+                                            brightnessPercent: draft.brightnessPercent, pollingHertz: draft.pollingHertz,
+                                            effect: draft.effect)
                     } else {
                         try profiles.create(name: draft.name, target: draft.target, x: draft.x, y: draft.y,
-                                            brightnessPercent: draft.brightnessPercent, pollingHertz: draft.pollingHertz)
+                                            brightnessPercent: draft.brightnessPercent, pollingHertz: draft.pollingHertz,
+                                            effect: draft.effect)
                     }
                     if state.target != draft.target { state.target = nil }
                     state.search = ""
@@ -147,8 +175,8 @@ struct LocalProfileLibraryView: View {
                     state.clearFilters()
                     state.feedback = "已导入 \(result.added) 个，含 \(result.conflicts) 个副本，跳过 \(result.skipped) 个重复项。"
                 }
-            case .exporting:
-                JSONExportSheet(snapshotData: { try profiles.exportData(for: profiles.profiles) }, simulation: manager.isSimulation, kind: .profiles)
+            case .exporting(let profile):
+                JSONExportSheet.profiles(profiles, only: profile, simulation: manager.isSimulation)
             }
         }
         .confirmationDialog("删除本地预设？", isPresented: Binding(get: { state.deleting != nil }, set: { if !$0 { state.deleting = nil } })) {
@@ -191,9 +219,10 @@ struct LocalProfileLibraryView: View {
                 .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(theme.line) }
             Picker("筛选预设", selection: $state.target) {
                 Text("全部").tag(ProfileDeviceTarget?.none)
-                Text("鼠标").tag(Optional(ProfileDeviceTarget.viperV4ProDPI))
-                Text("键盘").tag(Optional(ProfileDeviceTarget.reclusaMini65USB))
-            }.labelsHidden().pickerStyle(.segmented).frame(width: 192)
+                ForEach(ProfileDeviceTarget.editorTargets, id: \.self) { target in
+                    Text(target.filterTitle).tag(Optional(target))
+                }
+            }.labelsHidden().pickerStyle(.segmented).fixedSize().accessibilityLabel("筛选设备型号")
         }
     }
 
@@ -204,7 +233,7 @@ struct LocalProfileLibraryView: View {
             Text(profiles.profiles.isEmpty ? "创建第一个预设" : "没有匹配的预设")
                 .font(.system(size: 20, weight: .semibold))
             if profiles.profiles.isEmpty {
-                Text("无需连接设备，即可保存 DPI、亮度和回报率。")
+                Text("无需连接设备，即可保存 DPI、亮度、灯效和回报率。")
                     .font(.system(size: 12)).foregroundStyle(.secondary)
             } else {
                 Button("清除筛选") { state.clearFilters() }.controlSize(.small)
@@ -229,7 +258,7 @@ struct LocalProfileLibraryView: View {
                     .background(theme.selected, in: RoundedRectangle(cornerRadius: 12))
                 VStack(alignment: .leading, spacing: 6) {
                     Text(profile.name).font(.system(size: 14, weight: .semibold)).lineLimit(2).textSelection(.enabled)
-                    Text(profile.settingsTitle).font(.system(size: 12, design: .rounded)).monospacedDigit()
+                    LocalProfileSummary(profile: profile).font(.system(size: 12, design: .rounded))
                     Text(profile.target.displayName).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 8)
@@ -248,6 +277,7 @@ struct LocalProfileLibraryView: View {
                     Button("复制") {
                         do { _ = try profiles.duplicate(profile) } catch { state.feedback = error.localizedDescription }
                     }
+                    Button("仅导出此预设…") { state.sheet = .exporting(profile) }
                     Divider()
                     Button("删除…", role: .destructive) { state.deleting = profile }
                 } label: { Image(systemName: "ellipsis") }
@@ -284,7 +314,7 @@ private struct ProfileTargetPicker: View {
         let selected = state.selected
         VStack(alignment: .leading, spacing: 18) {
             Text("预览「\(profile.name)」").font(.system(size: 21, weight: .semibold)).lineLimit(2)
-            Text(profile.settingsTitle).font(.system(size: 14, design: .rounded))
+            LocalProfileSummary(profile: profile).font(.system(size: 14, design: .rounded))
             Picker("目标设备", selection: $state.selected) {
                 Text("选择当前连接").tag(ProfileDestination?.none)
                 ForEach(destinations, id: \.self) { destination in
@@ -292,7 +322,7 @@ private struct ProfileTargetPicker: View {
                     Text("\(device.presentation.name) · \(device.id)").tag(Optional(destination))
                         .disabled(!isCurrent(destination))
                 }
-            }.help("连接标识只用于区分当前接收器，不会写入档案")
+            }.help("连接标识只用于区分当前设备，不会写入档案")
             if let selected, !isCurrent(selected) {
                 Text("连接已变化，请重新打开预览。").font(.caption).foregroundStyle(.orange)
             } else if let selected, manager.isDeviceBusy(selected.device.id) {

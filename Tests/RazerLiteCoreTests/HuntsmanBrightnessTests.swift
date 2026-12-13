@@ -45,17 +45,17 @@ struct HuntsmanBrightnessTests {
         }, wait: {})
     }
 
-    @Test func onlyDiscoveryAndManualLightingQueriesAreAvailable() async {
+    @Test func discoveryManualLightingAndLocalProfilesAreAvailable() async {
         let device = fixtures.device()
         #expect(KeyboardBrightnessReadService.canRead(device))
         #expect(!ReclusaBrightnessReadService.canRead(device))
         #expect(!ReclusaBrightnessControlService.canControl(device))
         #expect(!PollingRateControlService.canControl(device))
         #expect(DeviceReadRegistry.backends(for: device).isEmpty)
-        #expect(ProfileDeviceTarget(device: device) == nil)
+        #expect(ProfileDeviceTarget(device: device) == .huntsmanSignatureUSB)
         let assessment = AdapterCatalog.assess(device)
         #expect(assessment.interfaceMatched)
-        #expect(assessment.capabilities.filter(\.routeAvailable).map(\.id) == ["discovery", "brightness", "effect"])
+        #expect(assessment.capabilities.filter(\.routeAvailable).map(\.id) == ["discovery", "brightness", "effect", "localProfiles"])
         #expect(assessment.capability("brightness")?.evidence.level == .hardwareValidated)
         #expect(assessment.capability("brightness")?.session.state == .notRead)
         #expect(assessment.capability("brightness")?.session.value == nil)
@@ -88,7 +88,7 @@ struct HuntsmanBrightnessTests {
         let write = try #require(assessment.capability("brightnessWrite"))
         #expect(write.implementation == .implemented && write.evidence.level == .simulationTested)
         #expect(write.routeAvailable && write.session.state == .notRequested)
-        #expect(assessment.capabilities.filter(\.routeAvailable).map(\.id) == ["discovery", "brightness", "brightnessWrite", "effect"])
+        #expect(assessment.capabilities.filter(\.routeAvailable).map(\.id) == ["discovery", "brightness", "brightnessWrite", "effect", "localProfiles"])
     }
 
     @Test func historicalReadingNeverFillsFailedQueryOrDifferentRevision() async throws {
@@ -247,7 +247,7 @@ struct HuntsmanBrightnessTests {
         #expect(manager.keyboardBrightnessReadouts[keyboard.id]?.percent == 60)
         #expect(manager.cardSummary(for: keyboard).primary?.state == .succeeded)
         #expect(manager.cardSummary(for: keyboard).controls == nil)
-        #expect(manager.profileDestination(for: keyboard) == nil)
+        #expect(manager.profileDestination(for: keyboard) != nil)
         await manager.preparePollingChange(for: keyboard.id, hertz: 500)
         await manager.prepareBrightnessChange(for: keyboard.id, percent: 40)
         #expect(manager.pendingPollingChanges.isEmpty && manager.pendingBrightnessChanges.isEmpty)

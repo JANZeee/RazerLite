@@ -383,6 +383,9 @@ public final class DeviceManager: ObservableObject {
               huntsmanEffectReadouts[deviceID] == plan.before, plan.before.allows(plan.target),
               let ticket = operations.begin(.effectApply, for: deviceID) else {
             cancelHuntsmanEffect(for: deviceID, planID: planID)
+            if manualReadConnection(for: plan.device) == plan.connection {
+                effectWriteResults[deviceID] = plan.failure(attempted: false, reason: "确认已失效。")
+            }
             return
         }
         pendingEffectChanges.removeValue(forKey: deviceID)
@@ -438,13 +441,14 @@ public final class DeviceManager: ObservableObject {
         _ = await queryKeyboardBrightness(for: deviceID)
     }
 
-    func queryKeyboardBrightness(for deviceID: String) async -> Bool {
+    func queryKeyboardBrightness(for deviceID: String, capturingLighting: Bool = false) async -> Bool {
         guard let device = devices.first(where: { $0.id == deviceID }),
               let route = KeyboardBrightnessReadRoute.resolve(device),
               let ticket = beginRead(.keyboardBrightness, for: deviceID) else { return false }
         defer { finishOperation(ticket) }
         let interface = route.interface
         if case .huntsman = route {
+            if capturingLighting { operations.invalidateProfileField(.effect, for: ticket) }
             brightnessWriteResults.removeValue(forKey: deviceID)
             brightnessResultInterfaces.removeValue(forKey: deviceID)
             brightnessWriteErrors.removeValue(forKey: deviceID)
@@ -1076,7 +1080,7 @@ public final class DeviceManager: ObservableObject {
         return await prepareBrightness(for: target.device.id, percent: percent, huntsman: target)
     }
 
-    // Profiles and the existing manual Reclusa flow cannot select the Huntsman route.
+    // Reclusa only. Huntsman profiles require a current HuntsmanBrightnessTarget.
     func makeBrightnessPlan(for deviceID: String, percent: Int) async -> KeyboardBrightnessPlan? {
         await prepareBrightness(for: deviceID, percent: percent, huntsman: nil)
     }

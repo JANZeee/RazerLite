@@ -28,7 +28,7 @@ struct ProfileRecoverySheet: View {
                         group("将被替换或移除", entries: preview.replaced, showSelection: false)
                     }
                 }
-            }.frame(height: min(315, 47 + CGFloat(preview.profiles.count + preview.replaced.count) * 64 +
+            }.frame(height: min(315, 47 + CGFloat(preview.profiles.count + preview.replaced.count) * 84 +
                                 (preview.replaced.isEmpty ? 0 : 37)))
             if let failure = state.failure {
                 Label(failure, systemImage: "exclamationmark.triangle")
@@ -74,12 +74,12 @@ struct ProfileRecoverySheet: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(profile.name).fontWeight(.medium).lineLimit(2)
                             Text(profile.target.displayName).foregroundStyle(.secondary).font(.caption)
+                            LocalProfileSummary(profile: profile).font(.callout)
                         }
                         Spacer(minLength: 6)
                         if showSelection && preview.selectedProfileIDs[profile.target.storageKey] == profile.id {
                             Text("已选").font(.caption).foregroundStyle(.secondary)
                         }
-                        Text(profile.settingsTitle).font(.callout).monospacedDigit().fixedSize()
                     }
                     .padding(.horizontal, 12).padding(.vertical, 9)
                     .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 9))

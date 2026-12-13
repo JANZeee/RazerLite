@@ -1,0 +1,60 @@
+{
+  "schemaVersion": 3,
+  "exportedAt": "2026-12-13T14:00:00Z",
+  "profiles": [
+    {
+      "id": "AAF970F5-BB90-4577-9513-972144B9891C",
+      "name": "阅读暖光",
+      "target": {
+        "kind": "huntsman-signature-usb",
+        "vendorID": 5426,
+        "productID": 728,
+        "transport": "USB"
+      },
+      "brightnessPercent": 30,
+      "effect": { "mode": "solid", "color": "#FFC182" },
+      "createdAt": "2026-12-13T14:00:00Z",
+      "updatedAt": "2026-12-13T14:00:00Z"
+    },
+    {
+      "id": "AA6AC692-E71A-41F7-8FB4-DFBA799821B1",
+      "name": "薄荷呼吸",
+      "target": {
+        "kind": "huntsman-signature-usb",
+        "vendorID": 5426,
+        "productID": 728,
+        "transport": "USB"
+      },
+      "brightnessPercent": 45,
+      "effect": { "mode": "breathing", "color": "#0FC385" },
+      "createdAt": "2026-12-13T14:00:00Z",
+      "updatedAt": "2026-12-13T14:00:00Z"
+    },
+    {
+      "id": "9B503D5A-0CE7-439F-8C2A-607C466F140F",
+      "name": "光谱循环",
+      "target": {
+        "kind": "huntsman-signature-usb",
+        "vendorID": 5426,
+        "productID": 728,
+        "transport": "USB"
+      },
+      "effect": { "mode": "spectrum" },
+      "createdAt": "2026-12-13T14:00:00Z",
+      "updatedAt": "2026-12-13T14:00:00Z"
+    },
+    {
+      "id": "C6D9D8A4-994B-4C18-96C0-01380EBB3731",
+      "name": "向左波浪",
+      "target": {
+        "kind": "huntsman-signature-usb",
+        "vendorID": 5426,
+        "productID": 728,
+        "transport": "USB"
+      },
+      "effect": { "mode": "wave", "direction": "left" },
+      "createdAt": "2026-12-13T14:00:00Z",
+      "updatedAt": "2026-12-13T14:00:00Z"
+    }
+  ]
+}

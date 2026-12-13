@@ -15,31 +15,34 @@ enum ProfileNameValidation {
 }
 
 /// No DeviceManager is retained here. In particular the slider changes only
-/// the local draft, and a polling-only edit never fills in a placeholder value.
+/// the local draft. Omitted fields remain absent when editing an existing preset.
 @MainActor
 private final class ProfileEditorDraft: ObservableObject {
     @Published var name: String
     @Published var target: ProfileDeviceTarget
     @Published var input: ViperDPIInput
     @Published var includePrimary: Bool
+    @Published var includeEffect: Bool
     @Published var brightness: Int
     @Published var polling: Int?
     @Published var error: String?
 
-    init(_ profile: DeviceProfile?, initialTarget: ProfileDeviceTarget) {
+    init(_ profile: DeviceProfile?, initialTarget: ProfileDeviceTarget, hasInitialEffect: Bool) {
         name = profile?.name ?? ""
         target = profile?.target ?? initialTarget
         input = ViperDPIInput(x: profile?.x ?? 1600, y: profile?.y ?? 1600)
-        includePrimary = profile == nil || profile?.x != nil || profile?.brightnessPercent != nil
+        includePrimary = profile == nil ? !hasInitialEffect : profile?.x != nil || profile?.brightnessPercent != nil
+        includeEffect = profile?.effect != nil || hasInitialEffect
         brightness = profile?.brightnessPercent ?? 50
         polling = profile?.pollingHertz
     }
 
     var isMouse: Bool { target == .viperV4ProDPI }
     var includesDPI: Bool { includePrimary && isMouse }
+    var includesEffect: Bool { target == .huntsmanSignatureUSB && includeEffect }
     var validation: String? {
         if let message = ProfileNameValidation.message(for: name) { return message }
-        if !includePrimary && polling == nil { return "请至少选择一项设置。" }
+        if !includePrimary && !includesEffect && polling == nil { return "请至少选择一项设置。" }
         if includesDPI, input.target == nil { return input.validationMessage() ?? "请填写 X 和 Y 轴 DPI。" }
         if let polling, !target.supportedRates.contains(polling) { return "请选择此型号支持的回报率。" }
         return nil
@@ -50,14 +53,19 @@ private final class ProfileEditorDraft: ObservableObject {
         target = model
         polling = nil
         includePrimary = true
+        includeEffect = false
+        if let range = target.brightnessRange, !range.contains(brightness) {
+            brightness = range.lowerBound
+        }
         error = nil
     }
 
-    func makeProfile(editing existing: DeviceProfile?) throws -> DeviceProfile {
+    func makeProfile(editing existing: DeviceProfile?, effect: HuntsmanEffect?) throws -> DeviceProfile {
         if includesDPI, input.target == nil { throw ProfileLibraryError.invalidDPI }
         let axes = includesDPI ? input.target : nil
         return try DeviceProfile(id: existing?.id ?? UUID(), name: name, target: target, x: axes?.x, y: axes?.y,
                                  brightnessPercent: !isMouse && includePrimary ? brightness : nil, pollingHertz: polling,
+                                 effect: includesEffect ? effect : nil,
                                  createdAt: existing?.createdAt ?? Date(), updatedAt: Date())
     }
 }
@@ -65,15 +73,20 @@ private final class ProfileEditorDraft: ObservableObject {
 struct LocalProfileEditor: View {
     let profile: DeviceProfile?
     let onSave: (DeviceProfile) throws -> Void
+    private let fixedTarget: Bool
     @StateObject private var draft: ProfileEditorDraft
+    @StateObject private var selection: EffectSelection
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
 
-    init(profile: DeviceProfile?, initialTarget: ProfileDeviceTarget = .viperV4ProDPI,
+    init(profile: DeviceProfile?, initialTarget: ProfileDeviceTarget = .viperV4ProDPI, initialEffect: HuntsmanEffect? = nil,
          onSave: @escaping (DeviceProfile) throws -> Void) {
         self.profile = profile
         self.onSave = onSave
-        _draft = StateObject(wrappedValue: ProfileEditorDraft(profile, initialTarget: initialTarget))
+        let seed = profile == nil && initialTarget == .huntsmanSignatureUSB ? initialEffect : nil
+        fixedTarget = profile != nil || seed != nil
+        _draft = StateObject(wrappedValue: ProfileEditorDraft(profile, initialTarget: initialTarget, hasInitialEffect: seed != nil))
+        _selection = StateObject(wrappedValue: EffectSelection(profile?.effect ?? seed ?? .solid(.init(red: 255, green: 255, blue: 255))))
     }
 
     var body: some View {
@@ -82,11 +95,11 @@ struct LocalProfileEditor: View {
             HStack {
                 Image(systemName: draft.target.localProfileIcon)
                     .font(.system(size: 20)).frame(width: 32).foregroundStyle(RazerTheme(scheme: scheme).accent)
-                if let profile {
-                    Text(profile.target.displayName).fontWeight(.medium)
+                if fixedTarget {
+                    Text(draft.target.displayName).fontWeight(.medium)
                 } else {
                     Picker("设备型号", selection: Binding(get: { draft.target }, set: { draft.selectModel($0) })) {
-                        ForEach([ProfileDeviceTarget.viperV4ProDPI, .reclusaMini65USB], id: \.self) { model in
+                        ForEach(ProfileDeviceTarget.editorTargets, id: \.self) { model in
                             Text(model.displayName).tag(model)
                         }
                     }.labelsHidden().accessibilityLabel("设备型号")
@@ -99,19 +112,12 @@ struct LocalProfileEditor: View {
                     Toggle(draft.isMouse ? "当前档 DPI" : "灯光亮度", isOn: $draft.includePrimary)
                         .toggleStyle(.checkbox).fontWeight(.medium)
                     if draft.includePrimary {
-                        if draft.isMouse { dpiFields } else { brightnessControl }
+                        if draft.isMouse { dpiFields }
+                        else if let range = draft.target.brightnessRange { brightnessControl(range) }
                     }
                     Divider()
-                    HStack {
-                        Label("回报率", systemImage: "waveform.path").fontWeight(.medium)
-                        Spacer()
-                        Picker("回报率", selection: $draft.polling) {
-                            Text("不改变").tag(Int?.none)
-                            ForEach(draft.target.supportedRates, id: \.self) { hertz in
-                                Text("\(hertz) Hz").tag(Optional(hertz))
-                            }
-                        }.labelsHidden().frame(width: 146).accessibilityLabel("预设回报率")
-                    }
+                    if draft.target == .huntsmanSignatureUSB { effectControl }
+                    else { pollingControl }
                 }
             }
             if let error = draft.error {
@@ -125,10 +131,10 @@ struct LocalProfileEditor: View {
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
                 Spacer()
                 Button("保存到本地") {
-                    guard draft.validation == nil else { return }
-                    do { try onSave(draft.makeProfile(editing: profile)) }
+                    guard canSave else { return }
+                    do { try onSave(draft.makeProfile(editing: profile, effect: selection.target)) }
                     catch { draft.error = error.localizedDescription }
-                }.buttonStyle(.borderedProminent).disabled(draft.validation != nil).keyboardShortcut(.defaultAction)
+                }.buttonStyle(.borderedProminent).disabled(!canSave).keyboardShortcut(.defaultAction)
             }
         }.padding(28).frame(width: 482)
         .onChange(of: draft.name) { _ in draft.error = nil }
@@ -136,6 +142,12 @@ struct LocalProfileEditor: View {
         .onChange(of: draft.polling) { _ in draft.error = nil }
         .onChange(of: draft.includePrimary) { _ in draft.error = nil }
         .onChange(of: draft.brightness) { _ in draft.error = nil }
+        .onChange(of: draft.includeEffect) { _ in draft.error = nil }
+        .onChange(of: selection.target) { _ in draft.error = nil }
+    }
+
+    private var canSave: Bool {
+        draft.validation == nil && (!draft.includesEffect || selection.target != nil)
     }
 
     private var dpiFields: some View {
@@ -160,16 +172,37 @@ struct LocalProfileEditor: View {
         }
     }
 
-    private var brightnessControl: some View {
+    private func brightnessControl(_ range: ClosedRange<Int>) -> some View {
         HStack(spacing: 12) {
             Image(systemName: "sun.min").foregroundStyle(.secondary)
             Slider(value: Binding(get: { Double(draft.brightness) }, set: { draft.brightness = Int($0.rounded()) }),
-                   in: 0...100)
+                   in: Double(range.lowerBound)...Double(range.upperBound))
                 .tint(RazerTheme(scheme: scheme).accent)
                 .accessibilityLabel("预设亮度").accessibilityValue("\(draft.brightness)%")
             Text("\(draft.brightness)%").monospacedDigit().frame(width: 44, alignment: .trailing)
-            Stepper("微调亮度", value: $draft.brightness, in: 0...100)
+            Stepper("微调亮度", value: $draft.brightness, in: range)
                 .labelsHidden().accessibilityLabel("微调预设亮度")
+        }
+    }
+
+    private var pollingControl: some View {
+        HStack {
+            Label("回报率", systemImage: "waveform.path").fontWeight(.medium)
+            Spacer()
+            Picker("回报率", selection: $draft.polling) {
+                Text("不改变").tag(Int?.none)
+                ForEach(draft.target.supportedRates, id: \.self) { hertz in
+                    Text("\(hertz) Hz").tag(Optional(hertz))
+                }
+            }.labelsHidden().frame(width: 146).accessibilityLabel("预设回报率")
+        }
+    }
+
+    @ViewBuilder private var effectControl: some View {
+        Toggle("背光灯效", isOn: $draft.includeEffect).toggleStyle(.checkbox).fontWeight(.medium)
+        if draft.includeEffect {
+            EffectModePicker(selection: selection, choices: [1, 2, 3, 4])
+            EffectParameters(selection: selection)
         }
     }
 }
