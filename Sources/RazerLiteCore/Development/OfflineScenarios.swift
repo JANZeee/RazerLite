@@ -85,7 +85,10 @@ public final class OfflineScenarioSession: ObservableObject {
             brightnessController: OfflineBrightnessController(services: services),
             liveBrightnessService: OfflineLiveBrightnessController(services: services),
             chargingReader: OfflineChargingReader(services: services),
-            keyboardPowerReader: OfflineKeyboardReader(services: services), batteryReader: OfflineBatteryReader(services: services), isSimulation: true)
+            keyboardPowerReader: OfflineKeyboardReader(services: services),
+            effectReader: OfflineEffectService(services: services),
+            sideButtonReader: OfflineSideButtonReader(services: services),
+            batteryReader: OfflineBatteryReader(services: services), isSimulation: true)
         profiles = ProfileService(storageURL: directory.appendingPathComponent("profiles.json"))
     }
 
@@ -204,6 +207,15 @@ public final class OfflineScenarioSession: ObservableObject {
         }
         switch scenario {
         case .empty: return []
+        case .mouse:
+            // All five synthetic nodes share one receiver. No side-button read on load.
+            func sibling(_ number: Int, _ page: Int, _ usage: Int, _ input: Int, _ output: Int, _ feature: Int) -> HIDInterface {
+                interface(10 + UInt64(number), pid: 0x00E6, name: "Razer Viper V4 Pro",
+                          number: number, page: page, usage: usage, input: input, feature: feature,
+                          output: output, version: 0x0101)
+            }
+            return [sibling(0, 1, 2, 8, 0, 0), sibling(1, 1, 6, 16, 2, 1), sibling(2, 1, 6, 8, 1, 0),
+                    mouse(13), sibling(4, 0xFF13, 1, 62, 62, 62)]
         case .desktop: return interfaces(for: .keyboardLighting, revision: revision) + [mouse(30)]
         case .mixedBrands:
             // Hypothetical matching descriptor for offline UI coverage only.
@@ -213,12 +225,12 @@ public final class OfflineScenarioSession: ObservableObject {
             ])
             func huntsman(_ number: Int, page: Int, usage: Int, input: Int, output: Int = 0) -> HIDInterface {
                 interface(10 + UInt64(number), pid: 0x02D8, name: "Razer Huntsman Signature Edition",
-                          number: number, page: page, usage: usage, input: input, feature: number == 3 ? 90 : 0,
+                          number: number, page: page, usage: usage, input: input, feature: number == 3 ? 90 : (number == 1 ? 1 : 0),
                           output: output, version: 0x0101, layout: number == 3 ? layout : nil)
             }
             return [
-                huntsman(0, page: 1, usage: 6, input: 8),
-                huntsman(1, page: 1, usage: 6, input: 8),
+                huntsman(0, page: 1, usage: 6, input: 8, output: 1),
+                huntsman(1, page: 1, usage: 6, input: 48, output: 2),
                 huntsman(2, page: 1, usage: 2, input: 8),
                 huntsman(3, page: 0x0C, usage: 1, input: 0),
                 huntsman(5, page: 0xFF00, usage: 0, input: 64, output: 64),
@@ -266,9 +278,16 @@ struct OfflineReadContext: Sendable {
 }
 
 /// All fake I/O terminates here. No transport, process, registry or network APIs.
+private struct OfflineEffectService: HuntsmanEffectControlling {
+    let services: OfflineServices
+    func read(_ device: DeviceInfo) async -> HuntsmanEffectReading { await services.readEffect(device) }
+    func apply(_ plan: HuntsmanEffectPlan) async -> HuntsmanEffectWriteResult { await services.applyEffect(plan) }
+}
+
 actor OfflineServices {
     private var scenario: OfflineScenario = .empty
     private var outcome: OfflineDPIOutcome = .verified
+    private var effectByDevice: [String: HuntsmanEffect] = [:]
     private var brightnessByDevice: [String: UInt8] = [:]
     private var pollingByDevice: [String: Int] = [:]
     private var dpiByDevice: [String: MouseDPIState] = [:]
@@ -285,6 +304,7 @@ actor OfflineServices {
         dpiByDevice.removeAll()
         pollingByDevice.removeAll()
         brightnessByDevice.removeAll()
+        effectByDevice.removeAll()
     }
     func releaseReads() {
         let waiting = pending
@@ -309,6 +329,24 @@ actor OfflineServices {
         }
         return context
     }
+    func readEffect(_ device: DeviceInfo) -> HuntsmanEffectReading {
+        operations.append("effect:\(device.id)")
+        let effect = effectByDevice[device.id] ?? .solid(.init(red: 255, green: 193, blue: 130))
+        return .init(deviceID: device.id, interfaceID: HuntsmanLightingAdapter.controlInterface(in: device)?.id,
+                     readAt: .now, profileID: 1, regionID: 5, regionFormat: 3, supported: [0, 1, 2, 3, 4, 5, 7, 6, 12, 15],
+                     effect: effect, issue: nil)
+    }
+
+    func applyEffect(_ plan: HuntsmanEffectPlan) -> HuntsmanEffectWriteResult {
+        guard plan.before.matches(plan.device), let interface = plan.before.interfaceID,
+              plan.before.allows(plan.target), plan.before.effect == readEffect(plan.device).effect,
+              plan.isUsable, plan.permit.consume() else { return plan.failure(attempted: false, reason: "模拟确认失效。") }
+        operations.append("applyEffect:\(plan.device.id)")
+        effectByDevice[plan.device.id] = plan.target
+        return .init(deviceID: plan.device.id, interfaceID: interface, completedAt: .now, outcome: .verified,
+                     message: "模拟配置已读回，未连接真实设备。", readback: readEffect(plan.device), target: plan.target)
+    }
+
     func readBrightness(_ device: DeviceInfo) async -> KeyboardBrightnessReading {
         let context = await read(device, operation: "brightness")
         if context.scenario == .receiverOnly, let issue = context.issue {
@@ -471,6 +509,13 @@ private struct OfflineBatteryReader: BatteryReadingService {
         let value = await services.read(device, operation: "battery-only")
         return .init(deviceID: device.id, interfaceIDs: device.interfaces.map(\.id).sorted(), backend: .viperV4USB,
             percent: value.issue == nil ? 15 : nil, acquiredAt: .now, source: .device, issue: value.issue)
+    }
+}
+private struct OfflineSideButtonReader: ViperSideButtonReadingService {
+    let services: OfflineServices
+    func read(_ device: DeviceInfo) async -> ViperSideButtonReading {
+        _ = await services.read(device, operation: "side-buttons")
+        return .fixture(device)
     }
 }
 private struct OfflineMouseReader: MouseDPIReading {

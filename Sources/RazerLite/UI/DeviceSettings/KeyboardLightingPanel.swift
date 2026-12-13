@@ -79,6 +79,9 @@ struct KeyboardLightingPanel: View {
         .onDisappear {
             if let id = draft.deviceID { manager.cancelLiveBrightness(for: id) }
         }
+        if let guide = ReclusaShortcutGuide(for: device) {
+            ReclusaShortcutsCard(guide: guide).id(device.id)
+        }
     }
 
     @ViewBuilder private var feedback: some View {

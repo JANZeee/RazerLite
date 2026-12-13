@@ -1,17 +1,20 @@
 import Foundation
 
 enum DeviceOperation: Sendable {
+    case huntsmanEffect, viperButtons, effectApply
     case mouse, mouseDPI, battery, polling, charging, keyboardBattery, keyboardCharging, systemBattery, dpiPrepare, dpiApply, pollingPrepare, pollingApply, keyboardBrightness, brightnessPrepare, brightnessApply
 
     var fields: Set<String> {
         switch self {
+        case .huntsmanEffect: ["effect"]
+        case .viperButtons: ["sideButtons"]
         case .mouse: ["battery", "dpi", "stages"]
         case .mouseDPI: ["dpi", "stages"]
         case .polling: ["polling"]
         case .keyboardBrightness: ["brightness"]
         case .charging, .keyboardCharging: ["charging"]
         case .battery, .keyboardBattery, .systemBattery: ["battery"]
-        case .dpiPrepare, .dpiApply, .pollingPrepare, .pollingApply, .brightnessPrepare, .brightnessApply: []
+        case .effectApply, .dpiPrepare, .dpiApply, .pollingPrepare, .pollingApply, .brightnessPrepare, .brightnessApply: []
         }
     }
 
@@ -93,6 +96,7 @@ final class DeviceOperationCoordinator {
             if var old = sessions[device.id], old.route.matches(route) {
                 // Even a temporary sibling change must revoke an old profile destination.
                 if old.device != device {
+                    if let ticket = reservations[device.id]?.ticket, ticket.operation == .viperButtons { ticket.readScope.cancel() }
                     old.device = device
                     old.connection = UUID()
                     old.profileFields.removeAll()
@@ -123,7 +127,7 @@ final class DeviceOperationCoordinator {
     func isCurrent(_ ticket: DeviceOperationTicket) -> Bool {
         guard let reservation = reservations[ticket.deviceID] else { return false }
         // Preparation and application are scoped to the complete connection.
-        if ticket.operation.fields.isEmpty, sessions[ticket.deviceID]?.connection != ticket.connection { return false }
+        if ticket.operation.fields.isEmpty || ticket.operation == .viperButtons, sessions[ticket.deviceID]?.connection != ticket.connection { return false }
         return reservation.ticket.id == ticket.id && !reservation.cancelled
             && sessions[ticket.deviceID]?.generation == ticket.generation
     }

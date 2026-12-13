@@ -59,15 +59,35 @@ struct CapabilityValidationView: View {
                         guard session.manager.keyboardBrightnessReadouts[keyboard.id]?.hasValue == true else {
                             throw CocoaError(.coderInvalidValue)
                         }
+                        guard let connection = session.manager.huntsmanConnection(for: keyboard),
+                              session.manager.huntsmanEffectReadouts.isEmpty else { throw CocoaError(.coderInvalidValue) }
+                        await session.manager.readHuntsmanEffect(for: keyboard, connection: connection)
+                        guard let before = session.manager.huntsmanEffectReadouts[keyboard.id],
+                              before.canReview else { throw CocoaError(.coderInvalidValue) }
                         for (name, scheme) in [("light", ColorScheme.light), ("dark", .dark)] {
                             try renderOverview(keyboard, scheme: scheme, at: directory.appendingPathComponent("mixed-keyboard-read-\(name).png"))
                         }
                         try await validateHuntsmanReview(keyboard, in: directory)
+                        let change = HuntsmanEffect.breathing(.init(red: 22, green: 210, blue: 152))
+                        guard let plan = session.manager.prepareHuntsmanEffect(for: keyboard, connection: connection,
+                            before: before, target: change) else { throw CocoaError(.coderInvalidValue) }
+                        for (name, scheme) in [("light", ColorScheme.light), ("dark", .dark)] {
+                            let sheet = EffectConfirmationView(plan: plan, suffix: "", simulation: true,
+                                onCancel: {}, onConfirm: {}).background(Color(nsColor: .windowBackgroundColor))
+                                .environment(\.colorScheme, scheme)
+                            try renderNative(sheet, scheme: scheme, at: directory.appendingPathComponent("effect-confirm-\(name).png"))
+                        }
+                        await session.manager.confirmHuntsmanEffect(for: keyboard.id, planID: plan.id)
+                        guard session.manager.pendingEffectChanges.isEmpty,
+                              session.manager.effectWriteResults[keyboard.id]?.outcome == .verified,
+                              session.manager.huntsmanEffectReadouts[keyboard.id]?.effect == change else { throw CocoaError(.coderInvalidValue) }
+                        try renderOverview(keyboard, scheme: .dark, at: directory.appendingPathComponent("effect-applied-dark.png"))
                     }
                 }
+                try await validateExtraCards(in: directory)
                 try await validateBatteryDashboard(in: directory)
                 try await validateProfiles(in: directory)
-                try Data("Capabilities, Viper receiver states, Huntsman review and readback, battery dashboard, profile library, backup/recovery, previews and confirmation rendered with synthetic services only. Connection-check JSON is included. Native scrolling, disclosure, toolbar, menu and export interactions require separate verification.\n".utf8)
+                try Data("Capabilities, Viper receiver states and side buttons, Reclusa shortcuts, Huntsman brightness and effect review and readback, battery dashboard, profile library, backup/recovery, previews and confirmation rendered with synthetic services only. Connection-check JSON is included. Native scrolling, disclosure, toolbar, menu and export interactions require separate verification.\n".utf8)
                     .write(to: directory.appendingPathComponent("success.txt"))
             } catch {
                 try? Data(error.localizedDescription.utf8).write(to: directory.appendingPathComponent("error.txt"))
@@ -75,6 +95,50 @@ struct CapabilityValidationView: View {
             session.manager.stop()
             NSApp.terminate(nil)
         }
+    }
+
+    @MainActor private func validateExtraCards(in directory: URL) async throws {
+        let manager = session.manager
+        guard manager.isSimulation else { throw CocoaError(.coderInvalidValue) }
+        func snapshots(_ card: some View, _ device: DeviceInfo, _ slug: String) throws {
+            for (name, scheme) in [("light", ColorScheme.light), ("dark", .dark)] {
+                let view = VStack(alignment: .leading, spacing: 14) {
+                    Label("离线模拟 · \(device.product) · 无设备通信", systemImage: "testtube.2")
+                        .font(.caption).foregroundStyle(.orange)
+                    card
+                }.padding(24).frame(width: 700).background(RazerTheme(scheme: scheme).canvas)
+                    .tint(RazerTheme(scheme: scheme).accent).environment(\.colorScheme, scheme)
+                try renderNative(view, scheme: scheme, at: directory.appendingPathComponent("\(slug)-\(name).png"))
+            }
+        }
+
+        await session.load(.mouse)
+        guard let mouse = manager.devices.first(where: ViperSideButtonReadService.canRead),
+              let connection = manager.manualReadConnection(for: mouse) else { throw CocoaError(.coderInvalidValue) }
+        let before = await session.operationLog
+        let operation = "side-buttons:\(mouse.id)"
+        try snapshots(ViperSideButtonsCard(device: mouse, manager: manager), mouse, "viper-buttons-unread")
+        guard !before.contains(operation), await session.operationLog == before,
+              manager.viperSideButtonReadouts[mouse.id] == nil,
+              !manager.isDeviceBusy(mouse.id) else { throw CocoaError(.coderInvalidValue) }
+        await manager.readViperSideButtons(for: mouse, connection: connection)
+        guard let reading = manager.viperSideButtonReadouts[mouse.id], reading.matches(mouse), reading.hasValue,
+              reading.side4Title == "后退", reading.side5Title == "前进" else { throw CocoaError(.coderInvalidValue) }
+        try snapshots(ViperSideButtonsCard(device: mouse, manager: manager), mouse, "viper-buttons-read")
+        let after = await session.operationLog
+        guard after == before + [operation] else { throw CocoaError(.coderInvalidValue) }
+
+        await session.load(.observedKeyboard)
+        guard let keyboard = manager.devices.first, let guide = ReclusaShortcutGuide(for: keyboard),
+              guide.effects.count == 10, manager.viperSideButtonReadouts.isEmpty else { throw CocoaError(.coderInvalidValue) }
+        let expanded = SurfaceCard {
+            VStack(alignment: .leading, spacing: 14) {
+                Label("键盘快捷键", systemImage: "keyboard").font(.system(size: 13, weight: .medium))
+                ReclusaShortcutsContent(guide: guide)
+            }
+        }
+        try snapshots(expanded, keyboard, "reclusa-shortcuts")
+        guard await session.operationLog == after else { throw CocoaError(.coderInvalidValue) }
     }
 
     @MainActor private func validateHuntsmanReview(_ device: DeviceInfo, in directory: URL) async throws {

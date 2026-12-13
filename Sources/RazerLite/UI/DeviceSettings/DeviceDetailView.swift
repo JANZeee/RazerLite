@@ -103,6 +103,7 @@ struct DevicePageContent: View {
     private var pages: [DevicePage] {
         var result: [DevicePage] = [.overview]
         if MouseReadService.canRead(device) || ReclusaBrightnessReadService.canRead(device) { result.append(.controls) }
+        if ViperSideButtonReadService.canRead(device) { result.append(.buttons) }
         if state.page == .profiles || ProfileDeviceTarget(device: device) != nil { result.append(.profiles) }
         result.append(.information)
         return result
@@ -257,7 +258,10 @@ struct DevicePageContent: View {
                         }
                     }
                 }
-            case .buttons: ButtonMappingPanel()
+            case .buttons:
+                if let dpiManager, ViperSideButtonReadService.canRead(device) {
+                    ViperSideButtonsCard(device: device, manager: dpiManager)
+                } else { ButtonMappingPanel() }
             case .profiles:
                 if let manager = dpiManager, let destination = manager.profileDestination(for: device) {
                     ProfileLibraryView(destination: destination, manager: manager, profiles: profiles, preview: $state.preview,
@@ -366,6 +370,9 @@ struct DevicePageContent: View {
             } else if device.hasHuntsmanShortcuts {
                 if let dpiManager {
                     HuntsmanBrightnessPanel(device: device, manager: dpiManager) { state.page = .information }
+                    if let connection = dpiManager.huntsmanConnection(for: device) {
+                        HuntsmanEffectPanel(device: device, manager: dpiManager, connection: connection).id(connection)
+                    }
                 }
                 HuntsmanLightingShortcuts()
             } else if DeviceReadRegistry.backends(for: device).isEmpty && !device.isVirtual {

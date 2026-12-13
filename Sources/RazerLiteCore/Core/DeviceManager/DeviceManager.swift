@@ -54,6 +54,13 @@ public final class DeviceManager: ObservableObject {
     @Published public private(set) var liveBrightnessTargets: [String: Int] = [:]
     private let liveBrightnessService: any KeyboardBrightnessLiveControlling
     private var liveBrightnessControllers: [String: (generation: UUID, controller: LiveBrightnessController)] = [:]
+    @Published public private(set) var huntsmanEffectReadouts: [String: HuntsmanEffectReading] = [:]
+    @Published public private(set) var viperSideButtonReadouts: [String: ViperSideButtonReading] = [:]
+    @Published public private(set) var pendingEffectChanges: [String: HuntsmanEffectPlan] = [:]
+    @Published public private(set) var effectWriteResults: [String: HuntsmanEffectWriteResult] = [:]
+    private var activeEffectPlans: [String: HuntsmanEffectPlan] = [:]
+    private let effectReader: (any HuntsmanEffectReadingService)?
+    private let sideButtonReader: (any ViperSideButtonReadingService)?
     private let brightnessReader: any KeyboardBrightnessReadingService
     private let brightnessController: any KeyboardBrightnessControlling
     private let huntsmanController: any KeyboardBrightnessControlling
@@ -118,11 +125,14 @@ public final class DeviceManager: ObservableObject {
                 liveBrightnessService: any KeyboardBrightnessLiveControlling = ReclusaLiveBrightnessService(),
                 chargingReader: any MouseChargingReadingService = ChargingReadService(),
                 keyboardPowerReader: any KeyboardPowerReadingService = KeyboardPowerReadService(),
+                effectReader: (any HuntsmanEffectReadingService)? = nil,
+                sideButtonReader: (any ViperSideButtonReadingService)? = nil,
                 batteryReader: any BatteryReadingService = ViperBatteryReadService(), isSimulation: Bool = false) {
         if isSimulation {
             precondition(!(discovery is HIDDiscovery) && !(mouseReader is MouseReadService)
                 && !(dpiController is MouseDPIService) && !(systemBatteryReader is SystemBatteryService)
                 && !(pollingController is PollingRateControlService) && !(pollingReader is PollingRateReadService) && !(chargingReader is ChargingReadService)
+                && !(effectReader is HuntsmanEffectReadService) && !(sideButtonReader is ViperSideButtonReadService)
                 && !(brightnessReader is KeyboardBrightnessReadService) && !(brightnessReader is ReclusaBrightnessReadService)
                 && brightnessController != nil && !(brightnessController is ReclusaBrightnessControlService)
                 && !(brightnessController is HuntsmanBrightnessControlService)
@@ -136,6 +146,8 @@ public final class DeviceManager: ObservableObject {
         self.dpiController = dpiController
         self.systemBatteryReader = systemBatteryReader
         self.liveBrightnessService = liveBrightnessService
+        self.effectReader = effectReader ?? (isSimulation ? nil : HuntsmanEffectReadService())
+        self.sideButtonReader = sideButtonReader ?? (isSimulation ? nil : ViperSideButtonReadService())
         self.brightnessReader = brightnessReader
         // An injected controller owns both routes, so tests never silently fall back to native HID.
         self.brightnessController = brightnessController ?? ReclusaBrightnessControlService()
@@ -194,6 +206,9 @@ public final class DeviceManager: ObservableObject {
         mouseReadingInterfaces.removeAll()
         clearPollingReads()
         clearBrightnessReads()
+        effectWriteResults.removeAll()
+        huntsmanEffectReadouts.removeAll()
+        viperSideButtonReadouts.removeAll()
         clearChargingReads()
         clearKeyboardReads()
         readingSystemBatteryIDs.removeAll()
@@ -316,6 +331,107 @@ public final class DeviceManager: ObservableObject {
         } else {
             record("\(device.product) 回报率配置读取完成；该数值不是实测输入频率。")
         }
+    }
+
+    /// These manual queries depend on all five interfaces. A queued click may
+    /// never migrate to a new attachment, even when macOS recycles a device ID.
+    public func manualReadConnection(for device: DeviceInfo) -> UUID? {
+        guard isMonitoring, !isSuspended, devices.contains(device) else { return nil }
+        return operations.connection(for: device)
+    }
+
+    public func readHuntsmanEffect(for device: DeviceInfo, connection: UUID) async {
+        guard let effectReader, HuntsmanEffectReadService.canRead(device),
+              manualReadConnection(for: device) == connection,
+              let ticket = beginRead(.huntsmanEffect, for: device.id) else { return }
+        defer { finishOperation(ticket) }
+        hasRequestedQueries = true
+        effectWriteResults.removeValue(forKey: device.id)
+        huntsmanEffectReadouts.removeValue(forKey: device.id)
+        let result = await performRead(ticket) { await effectReader.read(device) }
+        guard !Task.isCancelled, operations.isCurrent(ticket), manualReadConnection(for: device) == connection else { return }
+        guard result.matches(device) else {
+            record("灯效响应身份不符，已丢弃。", isError: true)
+            return
+        }
+        huntsmanEffectReadouts[device.id] = result
+        rememberSuccessfulReadings(for: device, fields: ticket.operation.fields)
+        record(result.issue?.message ?? "配置 1 灯效读取完成。", isError: !result.hasValue, presentError: false)
+    }
+
+    /// Staging is local. The only route to SET is confirmation of this exact plan.
+    public func prepareHuntsmanEffect(for device: DeviceInfo, connection: UUID,
+                                      before: HuntsmanEffectReading, target: HuntsmanEffect) -> HuntsmanEffectPlan? {
+        guard !Task.isCancelled, effectReader is any HuntsmanEffectControlling,
+              manualReadConnection(for: device) == connection, !isDeviceBusy(device.id),
+              huntsmanEffectReadouts[device.id] == before, before.matches(device), before.allows(target) else { return nil }
+        let plan = HuntsmanEffectPlan(device: device, connection: connection, before: before, target: target, issuedAt: .now)
+        pendingEffectChanges[device.id] = plan
+        return plan
+    }
+
+    public func cancelHuntsmanEffect(for deviceID: String, planID: UUID) {
+        guard pendingEffectChanges[deviceID]?.id == planID else { return }
+        pendingEffectChanges.removeValue(forKey: deviceID)?.invalidate()
+        resumeAvailabilityWaiters()
+    }
+
+    public func confirmHuntsmanEffect(for deviceID: String, planID: UUID) async {
+        guard let plan = pendingEffectChanges[deviceID], plan.id == planID else { return }
+        guard !Task.isCancelled, let controller = effectReader as? any HuntsmanEffectControlling,
+              manualReadConnection(for: plan.device) == plan.connection, plan.isUsable,
+              huntsmanEffectReadouts[deviceID] == plan.before, plan.before.allows(plan.target),
+              let ticket = operations.begin(.effectApply, for: deviceID) else {
+            cancelHuntsmanEffect(for: deviceID, planID: planID)
+            return
+        }
+        pendingEffectChanges.removeValue(forKey: deviceID)
+        activeEffectPlans[deviceID] = plan
+        defer {
+            plan.invalidate()
+            activeEffectPlans.removeValue(forKey: deviceID)
+            finishOperation(ticket)
+        }
+        syncOperationActivity()
+        effectWriteResults.removeValue(forKey: deviceID)
+        huntsmanEffectReadouts.removeValue(forKey: deviceID)
+        hasConfirmedDeviceWrite = true
+        let result = await withTaskCancellationHandler {
+            await HIDReadScope.$current.withValue(ticket.readScope) { await controller.apply(plan) }
+        } onCancel: {
+            plan.invalidate()
+            ticket.readScope.cancel()
+        }
+        guard operations.isCurrent(ticket), manualReadConnection(for: plan.device) == plan.connection else { return }
+        guard !Task.isCancelled, result.target == plan.target, result.matches(plan.device),
+              result.outcome != .verified || result.readback?.confirms(plan.before, effect: plan.target) == true else {
+            effectWriteResults[deviceID] = plan.failure(attempted: true, reason: "操作中止或响应不匹配。")
+            return
+        }
+        effectWriteResults[deviceID] = result
+        if result.outcome == .verified, let reading = result.readback {
+            huntsmanEffectReadouts[deviceID] = reading
+            rememberSuccessfulReadings(for: plan.device, fields: ["effect"])
+        }
+        record(result.message, isError: result.outcome != .verified, presentError: false)
+    }
+
+    public func readViperSideButtons(for device: DeviceInfo, connection: UUID) async {
+        guard let sideButtonReader, ViperSideButtonReadService.canRead(device),
+              manualReadConnection(for: device) == connection,
+              let ticket = beginRead(.viperButtons, for: device.id) else { return }
+        defer { finishOperation(ticket) }
+        hasRequestedQueries = true
+        viperSideButtonReadouts.removeValue(forKey: device.id)
+        let result = await performRead(ticket) { await sideButtonReader.read(device) }
+        guard !Task.isCancelled, operations.isCurrent(ticket), manualReadConnection(for: device) == connection else { return }
+        guard result.matches(device) else {
+            record("侧键响应身份不符，已丢弃。", isError: true)
+            return
+        }
+        viperSideButtonReadouts[device.id] = result
+        rememberSuccessfulReadings(for: device, fields: ticket.operation.fields)
+        record(result.issue?.message ?? "配置 1 侧键读取完成。", isError: !result.hasValue, presentError: false)
     }
 
     public func readKeyboardBrightness(for deviceID: String) async {
@@ -444,7 +560,9 @@ public final class DeviceManager: ObservableObject {
         DeviceReadSummary.assess(battery: batteryReadouts[deviceID], mouse: mouseReadouts[deviceID], systemBattery: systemBatteryReadings[deviceID],
                                  polling: pollingReadouts[deviceID], charging: chargingReadouts[deviceID],
                                  keyboardBattery: keyboardBatteryReadouts[deviceID], keyboardCharging: keyboardChargingReadouts[deviceID], keyboardBrightness: keyboardBrightnessReadouts[deviceID],
-                                 isReading: readingBatteryIDs.contains(deviceID) || readingDeviceIDs.contains(deviceID) || readingPollingDeviceIDs.contains(deviceID)
+                                 huntsmanEffect: huntsmanEffectReadouts[deviceID], viperSideButtons: viperSideButtonReadouts[deviceID],
+                                 isReading: operations.activeOperation(for: deviceID) == .huntsmanEffect
+                                    || operations.activeOperation(for: deviceID) == .viperButtons || readingBatteryIDs.contains(deviceID) || readingDeviceIDs.contains(deviceID) || readingPollingDeviceIDs.contains(deviceID)
                                     || readingSystemBatteryIDs.contains(deviceID) || readingChargingDeviceIDs.contains(deviceID)
                                     || readingKeyboardPowerIDs.contains(deviceID) || readingKeyboardBrightnessIDs.contains(deviceID),
                                  isSuspended: isSuspended, isDraining: drainingOperationIDs.contains(deviceID),
@@ -458,7 +576,9 @@ public final class DeviceManager: ObservableObject {
                      pollingWriteBusy: pollingWriteBusyIDs.contains(deviceID), pollingAwaitingConfirmation: pendingPollingChanges[deviceID] != nil,
                      brightnessWriteBusy: brightnessWriteBusyIDs.contains(deviceID), brightnessAwaitingConfirmation: pendingBrightnessChanges[deviceID] != nil,
                      isDraining: drainingOperationIDs.contains(deviceID), cancelled: cancelledReadFields[deviceID] ?? [],
-                     previousReadings: lastSuccessfulReadings[deviceID] ?? [:])
+                     previousReadings: lastSuccessfulReadings[deviceID] ?? [:],
+                     effectWriteBusy: operations.activeOperation(for: deviceID) == .effectApply,
+                     effectAwaitingConfirmation: pendingEffectChanges[deviceID] != nil)
     }
 
     public func adapterAssessment(for device: DeviceInfo) -> AdapterAssessment {
@@ -466,7 +586,8 @@ public final class DeviceManager: ObservableObject {
         return AdapterCatalog.assess(device, battery: batteryReadouts[device.id], telemetry: mouseReadouts[device.id], systemBattery: systemBatteryReadings[device.id],
             polling: pollingReadouts[device.id], charging: chargingReadouts[device.id],
             keyboardBattery: keyboardBatteryReadouts[device.id], keyboardCharging: keyboardChargingReadouts[device.id], keyboardBrightness: keyboardBrightnessReadouts[device.id],
-            activity: capabilityActivity(for: device.id), dpiWrite: dpiWriteResults[device.id], pollingWrite: pollingWriteResults[device.id], brightnessWrite: brightnessWriteResults[device.id], simulation: isSimulation)
+            huntsmanEffect: huntsmanEffectReadouts[device.id], viperSideButtons: viperSideButtonReadouts[device.id],
+            activity: capabilityActivity(for: device.id), dpiWrite: dpiWriteResults[device.id], pollingWrite: pollingWriteResults[device.id], brightnessWrite: brightnessWriteResults[device.id], effectWrite: effectWriteResults[device.id], simulation: isSimulation)
     }
 
     /// Explicit, ephemeral comparison. Never used by discovery or the battery scheduler.
@@ -527,6 +648,9 @@ public final class DeviceManager: ObservableObject {
         mouseReadingInterfaces.removeAll()
         clearPollingReads()
         clearBrightnessReads()
+        effectWriteResults.removeAll()
+        huntsmanEffectReadouts.removeAll()
+        viperSideButtonReadouts.removeAll()
         clearChargingReads()
         clearKeyboardReads()
         readingSystemBatteryIDs.removeAll()
@@ -592,7 +716,7 @@ public final class DeviceManager: ObservableObject {
     @discardableResult
     private func prepareDPIChange(for deviceID: String, prepare: (DeviceInfo) async throws -> MouseDPIPlan) async -> MouseDPIPlan? {
         guard isMonitoring, !isSuspended, !Task.isCancelled, !operations.isBusy(deviceID),
-              dpiRequests[deviceID] == nil, pendingDPIChanges[deviceID] == nil, pendingPollingChanges[deviceID] == nil, pendingBrightnessChanges[deviceID] == nil,
+              dpiRequests[deviceID] == nil, pendingDPIChanges[deviceID] == nil, pendingPollingChanges[deviceID] == nil, pendingBrightnessChanges[deviceID] == nil, pendingEffectChanges[deviceID] == nil,
               let device = devices.first(where: { $0.id == deviceID }),
               let interface = ViperV4Adapter.controlInterface(in: device),
               let ticket = operations.begin(.dpiPrepare, for: deviceID) else { return nil }
@@ -728,6 +852,13 @@ public final class DeviceManager: ObservableObject {
         pendingPollingChanges.removeAll()
         activePollingPlans.removeAll()
         for id in pollingWriteBusyIDs { operations.cancelActive(for: id) }
+        for plan in pendingEffectChanges.values { plan.invalidate() }
+        for (id, plan) in activeEffectPlans {
+            plan.invalidate()
+            operations.cancelActive(for: id)
+        }
+        pendingEffectChanges.removeAll()
+        activeEffectPlans.removeAll()
         for plan in pendingBrightnessChanges.values { plan.invalidate() }
         for plan in activeBrightnessPlans.values { plan.invalidate() }
         pendingBrightnessChanges.removeAll()
@@ -1073,7 +1204,9 @@ public final class DeviceManager: ObservableObject {
                                pollingReadouts: pollingReadouts,
                                chargingReadouts: chargingReadouts,
                                keyboardBatteryReadouts: keyboardBatteryReadouts, keyboardChargingReadouts: keyboardChargingReadouts,
-                               keyboardBrightnessReadouts: keyboardBrightnessReadouts, brightnessWriteResults: brightnessWriteResults,
+                               keyboardBrightnessReadouts: keyboardBrightnessReadouts,
+                               huntsmanEffectReadouts: huntsmanEffectReadouts, viperSideButtonReadouts: viperSideButtonReadouts,
+                               brightnessWriteResults: brightnessWriteResults, effectWriteResults: effectWriteResults,
                                readSummaries: Dictionary(uniqueKeysWithValues: devices.map { ($0.id, readSummary(for: $0.id)) }),
                                activities: Dictionary(uniqueKeysWithValues: devices.map { ($0.id, capabilityActivity(for: $0.id)) }),
                                isMonitoring: isMonitoring, isSuspended: isSuspended,
@@ -1089,6 +1222,9 @@ public final class DeviceManager: ObservableObject {
         // Revoke any plan before an asynchronous preflight can consume its permit.
         for device in devices where operations.connection(for: device) == nil {
             let id = device.id
+            viperSideButtonReadouts.removeValue(forKey: id)
+            lastSuccessfulReadings[id]?.removeValue(forKey: "sideButtons")
+            cancelledReadFields[id]?.remove("sideButtons")
             activeDPIPlans[id]?.invalidate()
             activePollingPlans[id]?.invalidate()
             activeBrightnessPlans[id]?.invalidate()
@@ -1098,7 +1234,14 @@ public final class DeviceManager: ObservableObject {
             if liveBrightnessControllers[id] != nil { cancelLiveBrightness(for: id) }
         }
         let changed = operations.reconcile(isSuspended ? [] : devices)
-        for id in changed { cancelLiveBrightness(for: id) }
+        for id in changed {
+            cancelLiveBrightness(for: id)
+            pendingEffectChanges.removeValue(forKey: id)?.invalidate()
+            activeEffectPlans.removeValue(forKey: id)?.invalidate()
+            effectWriteResults.removeValue(forKey: id)
+            huntsmanEffectReadouts.removeValue(forKey: id)
+            viperSideButtonReadouts.removeValue(forKey: id)
+        }
         liveBrightnessControllers = liveBrightnessControllers.filter { !changed.contains($0.key) || $0.value.controller.hasWork }
         for id in changed { lastSuccessfulReadings.removeValue(forKey: id); cancelledReadFields.removeValue(forKey: id); batteryReadouts.removeValue(forKey: id) }
         syncOperationActivity()
@@ -1262,7 +1405,7 @@ public final class DeviceManager: ObservableObject {
     }
 
     public func isDeviceBusy(_ id: String) -> Bool {
-        liveBrightnessControllers[id]?.controller.hasWork == true || operations.isBusy(id) || pendingDPIChanges[id] != nil || pendingPollingChanges[id] != nil || pendingBrightnessChanges[id] != nil
+        liveBrightnessControllers[id]?.controller.hasWork == true || operations.isBusy(id) || pendingDPIChanges[id] != nil || pendingPollingChanges[id] != nil || pendingBrightnessChanges[id] != nil || pendingEffectChanges[id] != nil
     }
 
     /// Waits for the current session's existing work without polling or issuing a query.
@@ -1410,7 +1553,7 @@ public final class DeviceManager: ObservableObject {
     private func beginRead(_ operation: DeviceOperation, for deviceID: String) -> DeviceOperationTicket? {
         guard isMonitoring, !isSuspended, !Task.isCancelled, !dpiBusyIDs.contains(deviceID),
               liveBrightnessControllers[deviceID]?.controller.hasWork != true,
-              pendingDPIChanges[deviceID] == nil, pendingPollingChanges[deviceID] == nil, pendingBrightnessChanges[deviceID] == nil,
+              pendingDPIChanges[deviceID] == nil, pendingPollingChanges[deviceID] == nil, pendingBrightnessChanges[deviceID] == nil, pendingEffectChanges[deviceID] == nil,
               let ticket = operations.begin(operation, for: deviceID) else { return nil }
         if operation.fields.contains("battery"), lastBatteryBatch != nil { lastBatteryBatch = nil }
         cancelledReadFields[deviceID]?.subtract(operation.fields)
@@ -1462,7 +1605,8 @@ public final class DeviceManager: ObservableObject {
     private func rememberSuccessfulReadings(for device: DeviceInfo, fields: Set<String>) {
         let assessment = AdapterCatalog.assess(device, battery: batteryReadouts[device.id], telemetry: mouseReadouts[device.id],
             systemBattery: systemBatteryReadings[device.id], polling: pollingReadouts[device.id], charging: chargingReadouts[device.id],
-            keyboardBattery: keyboardBatteryReadouts[device.id], keyboardCharging: keyboardChargingReadouts[device.id], keyboardBrightness: keyboardBrightnessReadouts[device.id], simulation: isSimulation)
+            keyboardBattery: keyboardBatteryReadouts[device.id], keyboardCharging: keyboardChargingReadouts[device.id], keyboardBrightness: keyboardBrightnessReadouts[device.id],
+            huntsmanEffect: huntsmanEffectReadouts[device.id], viperSideButtons: viperSideButtonReadouts[device.id], simulation: isSimulation)
         for capability in assessment.capabilities where fields.contains(capability.id) && capability.session.state == .succeeded {
             if let sample = capability.session.sample {
                 // A successful preflight or readback supersedes a previous cancelled query too.

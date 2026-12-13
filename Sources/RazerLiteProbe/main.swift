@@ -22,6 +22,8 @@ struct RazerLiteProbe {
                 --read-keyboard-battery 读取 1532:02D2 / 02F5 键盘电量；具体型号验证边界见适配清单。
                 --read-keyboard-charging 独立试读同一键盘的充电标志，不切换模式或设置设备。
                 --read-keyboard-brightness 试读 Reclusa Mini 65% 1532:02F5 USB 的灯区与配置槽 1 亮度；不改变灯光或配置槽。
+                --read-huntsman-effect 仅读取 Huntsman Signature Edition 1532:02D8 USB 灯效清单和配置 1 的背光效果。
+                --read-viper-buttons 仅读取 Viper V4 Pro 1532:00E6 USB 接收器配置 1 的主层侧键。
                 --read-huntsman-brightness 仅手动试读 Huntsman Signature Edition 1532:02D8 USB 的灯区与配置槽 1 亮度，需接口和报文布局匹配。
                 --watch 向 stderr 输出插拔事件，结束时 stdout 输出 JSON；不能与读取选项组合。
                 """)
@@ -42,6 +44,8 @@ struct RazerLiteProbe {
         var readKeyboardCharging = false
         var readKeyboardBrightness = false
         var readHuntsmanBrightness = false
+        var readEffect = false
+        var readButtons = false
         var selectedID: String?
         var seen = Set<String>()
         var index = 0
@@ -62,6 +66,8 @@ struct RazerLiteProbe {
             case "--read-keyboard-battery": readKeyboardBattery = true
             case "--read-keyboard-charging": readKeyboardCharging = true
             case "--read-keyboard-brightness": readKeyboardBrightness = true
+            case "--read-huntsman-effect": readEffect = true
+            case "--read-viper-buttons": readButtons = true
             case "--read-huntsman-brightness": readHuntsmanBrightness = true
             case "--device-id":
                 index += 1
@@ -80,7 +86,7 @@ struct RazerLiteProbe {
             index += 1
         }
         let readCount = [readMouse, readDPI, readBattery, readBatteries, readSystemBattery, readPolling, readCharging,
-                         readKeyboardBattery, readKeyboardCharging, readKeyboardBrightness, readHuntsmanBrightness]
+                         readKeyboardBattery, readKeyboardCharging, readKeyboardBrightness, readHuntsmanBrightness, readEffect, readButtons]
             .filter { $0 }.count
         if checkBluetooth {
             guard readCount == 0, !all, selectedID == nil, duration == 0 else {
@@ -92,6 +98,11 @@ struct RazerLiteProbe {
         if readCount > 1 { fail("请一次选择一个读取后端。") }
         if readCount > 0 && duration > 0 { fail("读取选项与 --watch 不能组合；读取为单次显式操作。") }
         if selectedID != nil && readCount == 0 { fail("--device-id 仅用于读取选项。") }
+        if readEffect || readButtons {
+            guard !all, !includeInputs else { fail("指定型号读取不能与 --all 或 --include-inputs 组合。") }
+            readConfiguration(effect: readEffect, selectedID: selectedID)
+            return
+        }
         if readSystemBattery {
             guard !all || !includeInputs else { fail("--include-inputs 与 --all 不能组合。") }
             readBluetoothBattery(scope: all ? .all : includeInputs ? .includingExternalInputs : .razer,
@@ -314,6 +325,41 @@ struct RazerLiteProbe {
             FileHandle.standardOutput.write(Data("\n".utf8))
         } catch { fail("检查结果编码失败。") }
         if let issue = result.snapshotIssue { fail(issue) }
+    }
+
+    @MainActor
+    private static func readConfiguration(effect: Bool, selectedID: String?) {
+        let manager = DeviceManager(discovery: HIDDiscovery(scope: .razer))
+        manager.start()
+        defer { manager.stop() }
+        let candidates = manager.devices.filter {
+            (selectedID == nil || $0.id == selectedID)
+                && (effect ? HuntsmanEffectReadService.canRead($0) : ViperSideButtonReadService.canRead($0))
+        }
+        guard candidates.count == 1, let device = candidates.first,
+              let connection = manager.manualReadConnection(for: device) else {
+            let model = effect ? "1532:02D8" : "1532:00E6"
+            fail("未找到唯一匹配的 \(model) 设备，多台设备请用 --device-id 指定。")
+        }
+        Task { @MainActor in
+            if effect { await manager.readHuntsmanEffect(for: device, connection: connection) }
+            else { await manager.readViperSideButtons(for: device, connection: connection) }
+            CFRunLoopStop(CFRunLoopGetMain())
+        }
+        CFRunLoopRun()
+        manager.refresh()
+        let lighting = manager.huntsmanEffectReadouts[device.id]
+        let buttons = manager.viperSideButtonReadouts[device.id]
+        guard manager.manualReadConnection(for: device) == connection,
+              (effect ? lighting?.matches(device) : buttons?.matches(device)) == true else {
+            fail("读取取消或设备已变化，未导出旧状态。")
+        }
+        do {
+            FileHandle.standardOutput.write(try manager.snapshotData())
+            FileHandle.standardOutput.write(Data("\n".utf8))
+        } catch { fail("诊断编码失败。") }
+        if let issue = lighting?.issue ?? buttons?.issue { fail(issue.message) }
+        if !(lighting?.hasValue ?? buttons?.hasValue ?? false) { fail("未取得有效配置。") }
     }
 
     @MainActor

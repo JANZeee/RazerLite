@@ -119,7 +119,10 @@ public enum AdapterManifestCatalog {
         transports: ["USB"], transportPrefix: nil, fingerprint: .init(interfaceNumber: 3, usagePage: 0x0C, usage: 1, inputBytes: 0, outputBytes: 0, featureBytes: 90),
         firmwareScope: "本机真实固件版本未查询；公开抓包标注 1.1.1.0，不能据此限制或保证本机固件兼容。",
         sources: [.init(url: URL(string: "https://github.com/OpenMouse-Project/mouse-protocol/blob/54c68c69bbd0bcd750cf10a4e439148e634c02db/src/drivers/razer/viper-v4-pro-hid.ts")!,
-                        revision: "54c68c69bbd0bcd750cf10a4e439148e634c02db", scope: "00E6 查询、DPI 与充电协议依据；非其他连接方式的保证")],
+                        revision: "54c68c69bbd0bcd750cf10a4e439148e634c02db", scope: "00E6 查询、DPI 与充电协议依据；非其他连接方式的保证"),
+                  .init(url: URL(string: "https://github.com/openrazer/openrazer/issues/2760#issuecomment-4933462400")!,
+                        revision: "sha256:51a6f77c5268d004e449b7cf509e4e8b0f8981929489b7b64782ac4172e20a27",
+                        scope: "00E6 无线接收器枚举抓包第 511 至 530 帧，侧键 4 和 5 查询与响应")],
         features: [
             feature("battery", .hardwareValidated, "本机 00E6 USB 电量及独立电量会话已有读回记录；自动刷新与长期稳定性未验收，其他设备及固件不继承结论。", ["docs/READ_ONLY_PROTOCOL.md", "docs/PHASE0102_BATTERY.md", "docs/PHASE0113_READ_VALIDATION.md"], samples: ["Tests/RazerLiteCoreTests/ViperReadProtocolTests.swift", "Tests/RazerLiteCoreTests/BatteryReadingTests.swift"]),
             feature("dpi", .hardwareValidated, "历史本机 X/Y DPI 读回。", ["docs/READ_ONLY_PROTOCOL.md"], samples: ["Tests/RazerLiteCoreTests/ViperReadProtocolTests.swift"]),
@@ -128,6 +131,8 @@ public enum AdapterManifestCatalog {
             feature("pollingWrite", .simulationTested, "00E6 USB 专用命令与模拟协议通过；设置尚未真机验证，RF 重配可能短暂影响连接。", ["docs/PHASE0111_POLLING_CONTROL.md"], samples: ["Tests/RazerLiteCoreTests/PollingRateControlTests.swift"]),
             feature("polling", .hardwareValidated, "历史本机回报率配置读回，不是实际输入频率。", ["docs/PHASE06_PROTOCOL_REVIEW.md"], samples: ["Tests/RazerLiteCoreTests/PollingRateReadServiceTests.swift"]),
             feature("charging", .hardwareValidated, "本机 00E6 USB 查询曾返回未充电；充电中、状态切换和断连重连未验收，不证明电缆连接或持续在线。", ["docs/PHASE07_CHARGING_READ.md", "docs/PHASE0113_READ_VALIDATION.md"], samples: ["Tests/RazerLiteCoreTests/ChargingReadServiceTests.swift"]),
+            feature("sideButtons", .simulationTested, "仅限 00E6 已核对版本和五接口布局。试读配置 1 主层的侧键 4 和 5，仅识别后退、前进。本机返回超时 0x04，尚未取得完整映射。",
+                    ["docs/VIPER_SIDE_BUTTONS.md", "docs/PHASE021_CONFIGURATION.md"], samples: ["Tests/RazerLiteCoreTests/ViperSideButtonReadTests.swift"]),
             feature("localProfiles", .softwareTested, "本地保存当前档 X/Y 和回报率。可单独预览，每项写入前确认。", ["docs/PHASE019_PROFILES.md"])
         ])
 
@@ -181,14 +186,20 @@ public enum AdapterManifestCatalog {
                   revision: "7aa38e06aae21e936d1f9436f52ad7cfb18acaa2d77ec2bba9bc5e8dd57538dc", scope: "键盘类选择、默认配置、灯区与调光调用"),
             .init(url: URL(string: "https://apps.razer.com/synapse/products/728/mw/3689.ed3344654365a007a41d.js")!,
                   revision: "90acd66bdccfb6697b2bddb60d0a6fc3eda84541e52405b36f514c587c012d51", scope: "基础事务序号初始化"),
+            .init(url: URL(string: "https://apps.razer.com/synapse/products/728/mw/3159.7946068e5d7e9ef3c334.js")!,
+                  revision: "b7b0748fc646fc1d2f4f3989f1d67fc5b7c41b1bee95830eccba02c685ba8bc8", scope: "背光区、颜色格式及灯效编号"),
             .init(url: URL(string: "https://apps.razer.com/synapse/products/728/mw/rzDevice25.f691a9c9ef363ddda896.js")!,
-                  revision: "f8f2372833de8e8960dbb52367a9fd4fa55f793bad55b5fbe92a7a19289319d7", scope: "有线事务号、灯区、亮度查询和设置")
+                  revision: "f8f2372833de8e8960dbb52367a9fd4fa55f793bad55b5fbe92a7a19289319d7", scope: "有线事务号、灯区、亮度与灯效读写格式")
         ],
         features: [
             feature("brightness", .hardwareValidated, "2026-12-13T11:59:51Z 本机 02D8 返回配置 1、灯区 05、原始值 114（45%）。仅记录当时的配置，实际灯光与灯效未核实。",
                     ["docs/PHASE0191_HUNTSMAN.md", "docs/PHASE017_HUNTSMAN.md"], samples: ["Tests/RazerLiteCoreTests/HuntsmanBrightnessTests.swift"]),
             feature("brightnessWrite", .simulationTested, "手动读取唯一 05 背光区后，预览 1% 至 100%，逐次确认配置 1。真实设置响应、可见效果及持久性待验。",
-                    ["docs/PHASE020_HUNTSMAN.md"], samples: ["Tests/RazerLiteCoreTests/HuntsmanBrightnessControlTests.swift"])
+                    ["docs/PHASE020_HUNTSMAN.md"], samples: ["Tests/RazerLiteCoreTests/HuntsmanBrightnessControlTests.swift"]),
+            feature("effect", .hardwareValidated, "本机 02D8 有线、USB 版本属性 0x0101 曾读回 05 背光区的 10 个灯效编号，配置 1 为常亮 #FFC182。仅验证配置读取，未核实可见效果或设置。",
+                    ["docs/HUNTSMAN_EFFECT_PROTOCOL.md", "docs/PHASE021_CONFIGURATION.md"], samples: ["Tests/RazerLiteCoreTests/HuntsmanEffectReadTests.swift"]),
+            feature("rgb", .simulationTested, "仅限 02D8 配置 1 的 05 背光区。可选单色常亮、单色呼吸、光谱循环、横向波浪，依设备读回的能力限定。需逐次确认，写入、可见效果及持久性尚未真机验证。",
+                    ["docs/HUNTSMAN_EFFECT_PROTOCOL.md", "docs/PHASE021_CONFIGURATION.md"], samples: ["Tests/RazerLiteCoreTests/HuntsmanEffectControlTests.swift"])
         ])
 
     public static let bluetooth = DeviceAdapterManifest(

@@ -10,12 +10,12 @@ struct HuntsmanBrightnessFixtures {
                   product: "Razer Huntsman Signature Edition", manufacturer: "Fixture", transport: "USB",
                   locationID: nil, versionNumber: 0x0101, usbDeviceID: 100, usbInterfaceNumber: number,
                   usbDeviceRelease: 0x0101, primaryUsagePage: page, primaryUsage: usage, usages: [],
-                  maxInputReportSize: input, maxOutputReportSize: output, maxFeatureReportSize: number == 3 ? 90 : 0,
+                  maxInputReportSize: input, maxOutputReportSize: output, maxFeatureReportSize: number == 3 ? 90 : (number == 1 ? 1 : 0),
                   registryClass: "Fixture", observedDrivers: [], isVirtual: false,
                   reportLayout: number == 3 ? .init(reports: [.init(kind: .feature, reportID: 0, bitCount: 720)]) : nil)
         }
         return DeviceInfo(id: "usb-100", interfaces: [
-            interface(0, 1, 6), interface(1, 1, 6), interface(2, 1, 2),
+            interface(0, 1, 6, output: 1), interface(1, 1, 6, input: 48, output: 2), interface(2, 1, 2),
             interface(3, 0x0C, 1, input: 0), interface(5, 0xFF00, 0, input: 64, output: 64)
         ])
     }
@@ -45,7 +45,7 @@ struct HuntsmanBrightnessTests {
         }, wait: {})
     }
 
-    @Test func onlyDiscoveryAndManualBrightnessAreAvailable() async {
+    @Test func onlyDiscoveryAndManualLightingQueriesAreAvailable() async {
         let device = fixtures.device()
         #expect(KeyboardBrightnessReadService.canRead(device))
         #expect(!ReclusaBrightnessReadService.canRead(device))
@@ -55,7 +55,7 @@ struct HuntsmanBrightnessTests {
         #expect(ProfileDeviceTarget(device: device) == nil)
         let assessment = AdapterCatalog.assess(device)
         #expect(assessment.interfaceMatched)
-        #expect(assessment.capabilities.filter(\.routeAvailable).map(\.id) == ["discovery", "brightness"])
+        #expect(assessment.capabilities.filter(\.routeAvailable).map(\.id) == ["discovery", "brightness", "effect"])
         #expect(assessment.capability("brightness")?.evidence.level == .hardwareValidated)
         #expect(assessment.capability("brightness")?.session.state == .notRead)
         #expect(assessment.capability("brightness")?.session.value == nil)
@@ -88,7 +88,7 @@ struct HuntsmanBrightnessTests {
         let write = try #require(assessment.capability("brightnessWrite"))
         #expect(write.implementation == .implemented && write.evidence.level == .simulationTested)
         #expect(write.routeAvailable && write.session.state == .notRequested)
-        #expect(assessment.capabilities.filter(\.routeAvailable).map(\.id) == ["discovery", "brightness", "brightnessWrite"])
+        #expect(assessment.capabilities.filter(\.routeAvailable).map(\.id) == ["discovery", "brightness", "brightnessWrite", "effect"])
     }
 
     @Test func historicalReadingNeverFillsFailedQueryOrDifferentRevision() async throws {
@@ -121,6 +121,8 @@ struct HuntsmanBrightnessTests {
         ]
         var rejected = try changes.map { try fixtures.modified($0) }
         let siblings: [(Int, [String: Any])] = [
+            (0, ["id": 0]), (0, ["maxOutputReportSize": 0]), (1, ["maxInputReportSize": 8]),
+            (1, ["maxFeatureReportSize": 0]), (2, ["maxOutputReportSize": 1]), (5, ["maxFeatureReportSize": 64]),
             (0, ["primaryUsage": 2]), (0, ["id": 13]), (0, ["versionNumber": NSNull()]),
             (1, ["usbInterfaceNumber": 0]), (1, ["usages": [["page": 0x59, "usage": 1]]]),
             (2, ["primaryUsage": 6]), (2, ["usbDeviceRelease": 0x0100]),

@@ -64,15 +64,19 @@ public struct CapabilityActivity: Sendable {
     public var isDraining: Bool
     public var cancelled: Set<String>
     public var previousReadings: [String: CapabilitySample]
+    public var effectWriteBusy: Bool
+    public var effectAwaitingConfirmation: Bool
     public init(reading: Set<String> = [], isSuspended: Bool = false, dpiBusy: Bool = false, dpiAwaitingConfirmation: Bool = false,
                 pollingWriteBusy: Bool = false, pollingAwaitingConfirmation: Bool = false,
                 brightnessWriteBusy: Bool = false, brightnessAwaitingConfirmation: Bool = false,
-                isDraining: Bool = false, cancelled: Set<String> = [], previousReadings: [String: CapabilitySample] = [:]) {
+                isDraining: Bool = false, cancelled: Set<String> = [], previousReadings: [String: CapabilitySample] = [:],
+                effectWriteBusy: Bool = false, effectAwaitingConfirmation: Bool = false) {
         self.reading = reading; self.isSuspended = isSuspended
         self.pollingWriteBusy = pollingWriteBusy; self.pollingAwaitingConfirmation = pollingAwaitingConfirmation
         self.brightnessWriteBusy = brightnessWriteBusy; self.brightnessAwaitingConfirmation = brightnessAwaitingConfirmation
         self.dpiBusy = dpiBusy; self.dpiAwaitingConfirmation = dpiAwaitingConfirmation
         self.isDraining = isDraining; self.cancelled = cancelled; self.previousReadings = previousReadings
+        self.effectWriteBusy = effectWriteBusy; self.effectAwaitingConfirmation = effectAwaitingConfirmation
     }
 }
 
@@ -106,7 +110,10 @@ public struct AdapterAssessment: Codable, Equatable, Sendable {
     }
 
     public var readingSummary: String {
-        let values = capabilities.filter { $0.implementation == .implemented && $0.id != "discovery" && $0.id != "localProfiles" && $0.id != "dpiWrite" && $0.id != "pollingWrite" && $0.id != "brightnessWrite" }
+        let values = capabilities.filter {
+            $0.implementation == .implemented && $0.id != "discovery" && $0.id != "localProfiles"
+                && $0.id != "dpiWrite" && $0.id != "pollingWrite" && $0.id != "brightnessWrite" && $0.id != "rgb"
+        }
         if values.contains(where: { $0.session.state == .suspended }) { return "读取已暂停" }
         if values.contains(where: { $0.session.state == .waiting }) { return "等待上次操作结束" }
         if values.contains(where: { $0.session.state == .reading }) { return "正在读取" }
@@ -139,17 +146,22 @@ public enum AdapterCatalog {
     public static let featureTitles = [
         ("discovery", "设备信息与接口枚举"), ("firmware", "固件查询"),
         ("dpi", "DPI 读取"), ("dpiWrite", "DPI 档位设置"), ("stages", "DPI 档位读取"),
-        ("polling", "回报率配置读取"), ("pollingWrite", "回报率设置"), ("brightness", "键盘亮度读取"), ("brightnessWrite", "键盘亮度设置"), ("rgb", "RGB 颜色 / 灯效"),
+        ("polling", "回报率配置读取"), ("pollingWrite", "回报率设置"), ("brightness", "键盘亮度读取"), ("brightnessWrite", "键盘亮度设置"),
+        ("effect", "灯效配置读取"), ("rgb", "RGB 颜色 / 灯效设置"),
         ("battery", "电池电量"), ("charging", "充电状态"),
-        ("hardwareMapping", "硬件按键映射 / Fn"), ("systemMapping", "系统重映射 / 宏"),
+        ("sideButtons", "侧键映射读取"), ("hardwareMapping", "硬件按键映射设置 / Fn"), ("systemMapping", "系统重映射 / 宏"),
         ("localProfiles", "本地档案"), ("onboardProfiles", "板载配置 / 自动恢复")
     ]
 
     public static func assess(_ device: DeviceInfo, battery: BatteryReading? = nil, telemetry: MouseTelemetry? = nil,
                               systemBattery: SystemBatteryReading? = nil, polling: MousePollingReading? = nil,
                               charging: MouseChargingReading? = nil, keyboardBattery: KeyboardPowerReading? = nil,
-                              keyboardCharging: KeyboardPowerReading? = nil, keyboardBrightness: KeyboardBrightnessReading? = nil, activity: CapabilityActivity = .init(),
-                              dpiWrite: MouseDPIWriteResult? = nil, pollingWrite: PollingRateWriteResult? = nil, brightnessWrite: KeyboardBrightnessWriteResult? = nil, simulation: Bool = false) -> AdapterAssessment {
+                              keyboardCharging: KeyboardPowerReading? = nil, keyboardBrightness: KeyboardBrightnessReading? = nil,
+                              huntsmanEffect: HuntsmanEffectReading? = nil, viperSideButtons: ViperSideButtonReading? = nil,
+                              activity: CapabilityActivity = .init(),
+                              dpiWrite: MouseDPIWriteResult? = nil, pollingWrite: PollingRateWriteResult? = nil,
+                              brightnessWrite: KeyboardBrightnessWriteResult? = nil, effectWrite: HuntsmanEffectWriteResult? = nil,
+                              simulation: Bool = false) -> AdapterAssessment {
         let manifest = AdapterManifestCatalog.manifest(for: device)
         let backends = DeviceReadRegistry.backends(for: device)
         let readRoute = KeyboardBrightnessReadRoute.resolve(device)
@@ -184,9 +196,19 @@ public enum AdapterCatalog {
         let charging = charging.flatMap { $0.deviceID == device.id && $0.interfaceID != nil && $0.interfaceID == mouseInterface ? $0 : nil }
         let keyboardBattery = keyboardBattery.flatMap { $0.matches(device, field: .battery) ? $0 : nil }
         let keyboardCharging = keyboardCharging.flatMap { $0.matches(device, field: .charging) ? $0 : nil }
+        let huntsmanEffect = huntsmanEffect.flatMap { $0.matches(device) ? $0 : nil }
+        let effectWrite = effectWrite.flatMap { $0.isCurrent(for: device, reading: huntsmanEffect) ? $0 : nil }
+        let viperSideButtons = viperSideButtons.flatMap { $0.matches(device) ? $0 : nil }
         let system = systemBattery.flatMap { $0.matches(device) ? $0 : nil }
         let rateWrite = pollingWrite.flatMap { $0.deviceID == device.id && $0.interfaceID == pollingInterface ? $0 : nil }
         let write = dpiWrite.flatMap { $0.deviceID == device.id && $0.interfaceID == mouseInterface ? $0 : nil }
+        let lightingIdle = !activity.isSuspended && !activity.isDraining && activity.reading.isEmpty
+            && !activity.brightnessWriteBusy && !activity.brightnessAwaitingConfirmation
+            && !activity.effectWriteBusy && !activity.effectAwaitingConfirmation
+        let canReviewBrightness = lightingIdle && !activity.cancelled.contains("brightness") && keyboardBrightness?.hasValue == true
+        let canReviewEffect = lightingIdle && !activity.cancelled.contains("effect")
+            && huntsmanEffect?.canReview == true && (effectWrite == nil || effectWrite?.outcome == .verified)
+        let huntsmanMatched = matched && manifest?.id == AdapterManifestCatalog.huntsman.id && HuntsmanEffectReadService.canRead(device)
         let capabilities = featureTitles.map { id, title -> DeviceCapability in
             var evidence = manifest?.feature(id) ?? AdapterFeatureEvidence(id: id, implementation: .notImplemented,
                 level: .notAssessed, scope: "此版本未实现；不能据此判断硬件本身不支持。", records: [], samples: [])
@@ -201,12 +223,17 @@ public enum AdapterCatalog {
                     records: ["docs/SYSTEM_BATTERY.md"], samples: evidence.samples)
             }
             let implemented = evidence.implementation == .implemented
+            // These features require a stricter interface layout than generic model recognition.
+            let featureMatched: Bool
+            switch id {
+            case "effect", "rgb": featureMatched = huntsmanMatched
+            case "sideButtons": featureMatched = implemented && matched && ViperSideButtonReadService.canRead(device)
+            default: featureMatched = matched
+            }
             let huntsmanWrite = id == "brightnessWrite" && manifest?.id == AdapterManifestCatalog.huntsman.id
-            let canReview = keyboardBrightness?.hasValue == true && !activity.isSuspended && !activity.isDraining
-                && !activity.brightnessWriteBusy && !activity.brightnessAwaitingConfirmation
-            let available = implemented && (!huntsmanWrite || canReview) && (id == "localProfiles"
-                ? ProfileDeviceTarget(device: device)?.canPreview(on: device) == true
-                : id == "discovery" || matched)
+            let available = implemented && (!huntsmanWrite || canReviewBrightness) && (id != "rgb" || canReviewEffect)
+                && (id == "localProfiles" ? ProfileDeviceTarget(device: device)?.canPreview(on: device) == true
+                                          : id == "discovery" || featureMatched)
             var session: CapabilitySession
             var deviceStatus: UInt8?
             if id == "discovery" {
@@ -219,7 +246,7 @@ public enum AdapterCatalog {
                     : "可离线管理。当前 USB 版本或接口布局未匹配，无法载入预设。")
             } else if activity.isSuspended {
                 session = .init(.suspended, detail: "睡眠后清理读数；唤醒后需要重新手动读取。")
-            } else if !matched {
+            } else if !featureMatched {
                 session = .init(.unavailable, detail: "未找到唯一符合已审查指纹的接口；不会尝试其他接口或命令。")
             } else if activity.isDraining {
                 session = .init(.waiting, detail: "上次操作已失效，底层请求尚未返回；结束后可手动重试。")
@@ -244,10 +271,27 @@ public enum AdapterCatalog {
                     session = .init(brightnessWrite.outcome == .verified ? .succeeded : brightnessWrite.outcome == .uncertain ? .unconfirmed : .notRequested,
                         at: brightnessWrite.completedAt, source: simulation ? "模拟控制服务" : "设备控制结果", detail: brightnessWrite.message)
                 } else if huntsmanWrite {
-                    session = .init(.notRequested, detail: canReview
+                    session = .init(.notRequested, detail: canReviewBrightness
                         ? "拖动仅预览，确认后设置一次。设置仅经模拟验证。"
                         : "请先手动读取配置 1 的背光亮度。")
                 } else { session = .init(.notRequested, detail: "检查后明确确认；单次设置并读回 profile 1 配置。") }
+            } else if id == "rgb" {
+                if activity.effectWriteBusy {
+                    session = .init(.working, detail: "正在检查或应用配置 1 的灯效，等待结果。")
+                } else if activity.effectAwaitingConfirmation {
+                    session = .init(.awaitingConfirmation, detail: "等待确认灯效变更，尚未写入。")
+                } else if let effectWrite {
+                    session = .init(effectWrite.outcome == .verified ? .succeeded : effectWrite.outcome == .uncertain ? .unconfirmed : .notRequested,
+                        at: effectWrite.completedAt, source: simulation ? "模拟控制服务" : "设备控制结果", detail: effectWrite.message)
+                } else if activity.cancelled.contains("effect") || huntsmanEffect?.hasValue != true {
+                    session = .init(.notRequested, detail: "请先手动读取配置 1 的背光灯效。")
+                } else if huntsmanEffect?.canReview != true {
+                    session = .init(.unavailable, detail: "当前灯效或灯区格式超出已核对的设置范围，仅供查看。")
+                } else {
+                    session = .init(.notRequested, detail: lightingIdle
+                        ? "可预览支持的灯效，需逐次确认。设置仅经过模拟验证。"
+                        : "请等待当前操作结束。")
+                }
             } else if activity.reading.contains(id) {
                 session = .init(.reading, detail: "等待本次查询完成。")
             } else if activity.cancelled.contains(id) {
@@ -297,6 +341,20 @@ public enum AdapterCatalog {
                             issue: keyboardBrightness.issue?.message, kind: keyboardBrightness.issue?.kind,
                             success: "profile 1 亮度配置已取得，不是当前可见灯光测量。")
                     } else { session = unread() }
+                case "effect":
+                    if let huntsmanEffect {
+                        deviceStatus = huntsmanEffect.issue?.deviceStatus
+                        session = result(valid: huntsmanEffect.hasValue, at: huntsmanEffect.readAt, source: source,
+                            issue: huntsmanEffect.issue?.message, kind: huntsmanEffect.issue?.kind,
+                            success: "已读取配置 1 的背光灯效，当前生效的配置和可见效果尚未核实。")
+                    } else { session = unread() }
+                case "sideButtons":
+                    if let viperSideButtons {
+                        deviceStatus = viperSideButtons.issue?.deviceStatus
+                        session = result(valid: viperSideButtons.hasValue, at: viperSideButtons.readAt, source: source,
+                            issue: viperSideButtons.issue?.message, kind: viperSideButtons.issue?.kind,
+                            success: "已读取配置 1 主层的侧键 4 和 5，未测试实际按键行为。")
+                    } else { session = unread() }
                 case "polling":
                     if let polling {
                         deviceStatus = polling.issue?.deviceStatus
@@ -316,12 +374,14 @@ public enum AdapterCatalog {
             case "battery": value = (battery?.percent ?? system?.percent ?? keyboardBattery?.batteryPercent ?? mouse?.batteryPercent).map { "\($0)%" }
             case "charging": value = (keyboardCharging?.chargingState ?? charging?.state)?.title
             case "brightness": value = keyboardBrightness?.percent.map { "\($0)%" }
+            case "effect": value = huntsmanEffect?.effect?.description
+            case "sideButtons": value = viperSideButtons?.summary
             case "polling": value = polling?.configuredHertz.map { "\($0) Hz" }
             case "dpi": value = mouse?.dpi.map { "X \($0.current.x) / Y \($0.current.y) DPI" }
             case "stages": value = mouse?.dpi.map { "\($0.stages.count) 档 · 当前第 \($0.activeStage) 档" }
             default: value = nil
             }
-            let previous = implemented && matched && !activity.isSuspended && session.state != .succeeded
+            let previous = implemented && featureMatched && !activity.isSuspended && session.state != .succeeded
                 ? activity.previousReadings[id] : nil
             session = .init(session.state, at: session.at, source: session.source, failureKind: session.failureKind,
                             detail: session.detail, value: session.state == .succeeded ? value : nil, previous: previous,
@@ -332,7 +392,7 @@ public enum AdapterCatalog {
         let connection: String
         if device.isVirtual { connection = "驱动发布的虚拟 HID；Transport 不代表物理连接，仅供诊断。" }
         else if manifest?.id == AdapterManifestCatalog.huntsman.id {
-            connection = matched ? "已匹配有线接口。手动读取后可调整配置 1 的背光亮度，设置需逐次确认，真机待验。"
+            connection = matched ? "可分别读取配置 1 的灯效和亮度。调整前需读取对应配置并逐次确认，设置待真机验证。"
                 : "有线接口、版本属性或报文布局未通过核验。仅显示设备信息和实体快捷键。"
         } else if let manifest, manifest.fingerprint != nil {
             connection = matched ? "控制接口符合已审查指纹；USB 接收器存在不保证无线外设在线。"
@@ -358,5 +418,12 @@ public enum AdapterCatalog {
         if let kind { return .init(.failed, at: at, failureKind: kind, detail: kind.title) }
         if valid { return .init(.succeeded, at: at, source: source, detail: success) }
         return .init(.failed, at: at, failureKind: .invalidData, detail: "本次没有有效值；未采用默认数据。")
+    }
+}
+
+extension HuntsmanEffectWriteResult {
+    /// A verified write must have a matching, current readback for this exact target.
+    func isCurrent(for device: DeviceInfo, reading: HuntsmanEffectReading?) -> Bool {
+        matches(device) && (outcome != .verified || readback == reading)
     }
 }

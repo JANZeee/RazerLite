@@ -20,9 +20,14 @@ def is_razer(item):
 help_result = run("--help")
 assert help_result.returncode == 0 and all(option in help_result.stdout for option in (
     "--read-battery", "--read-batteries", "--read-dpi", "--read-keyboard-brightness",
-    "--read-huntsman-brightness", "--check-bluetooth")), "Rebuild the probe first"
+    "--read-huntsman-brightness", "--read-huntsman-effect", "--read-viper-buttons", "--check-bluetooth")), "Rebuild the probe first"
 missing_dpi = ["--read-dpi", "--device-id", "razerlite-test-nonexistent-device"]
 cases = [
+    (["--read-huntsman-effect", "--read-viper-buttons"], "一次选择一个读取后端", False),
+    (["--read-huntsman-effect", "--watch", "1"], "读取选项与 --watch 不能组合", False),
+    (["--read-viper-buttons", "--include-inputs"], "指定型号读取不能", False),
+    (["--read-huntsman-effect", "--device-id", "razerlite-test-missing"], "1532:02D8", True),
+    (["--read-viper-buttons", "--device-id", "razerlite-test-missing"], "1532:00E6", True),
     (["--read-batteries", "--watch", "1"], "读取选项与 --watch 不能组合", False),
     (["--read-batteries", "--all"], "不能与 --device-id 或 --all", False),
     (["--read-batteries", "--device-id", "missing"], "不能与 --device-id 或 --all", False),
@@ -51,10 +56,11 @@ cases = [
 cases.extend((missing_dpi + [option], "一次选择一个读取后端", False) for option in (
     "--read-mouse", "--read-battery", "--read-batteries", "--read-system-battery", "--read-polling-rate",
     "--read-charging", "--read-keyboard-battery", "--read-keyboard-charging", "--read-keyboard-brightness",
-    "--read-huntsman-brightness"))
+    "--read-huntsman-brightness", "--read-viper-buttons", "--read-huntsman-effect"))
 cases.extend((["--check-bluetooth", *other], "仅可与 --include-inputs 组合", False)
              for other in (["--watch", "1"], ["--all"], ["--device-id", "none"], ["--read-batteries"],
-                           ["--read-battery"], ["--read-system-battery"], ["--read-dpi"], ["--read-keyboard-brightness"]))
+                           ["--read-battery"], ["--read-system-battery"], ["--read-dpi"], ["--read-keyboard-brightness"],
+                           ["--read-huntsman-effect"], ["--read-viper-buttons"]))
 for arguments, expected_error, discovery_allowed in cases:
     result = run(*arguments)
     assert result.returncode == 1 and not result.stdout and expected_error in result.stderr, (arguments, result)
@@ -67,6 +73,8 @@ assert result.returncode == 0, result.stderr
 snapshot = json.loads(result.stdout)
 assert snapshot["mode"] == "discovery-only; no feature queries requested"
 assert all(is_razer(item) for device in snapshot["devices"] for item in device["interfaces"])
+assert not snapshot.get("effectWriteResults")
+assert not snapshot.get("huntsmanEffectReadouts") and not snapshot.get("viperSideButtonReadouts")
 assert not snapshot.get("batteryReadouts") and not snapshot.get("mouseReadouts") and not snapshot.get("keyboardBrightnessReadouts")
 print("PASS help and default passive discovery")
 

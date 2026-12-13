@@ -41,19 +41,19 @@ enum HuntsmanLightingAdapter {
               device.interfaces.count == 5, Set(device.interfaces.map(\.id)).count == 5,
               let parent = device.interfaces.first?.usbDeviceID, parent != 0,
               device.interfaces.allSatisfy({
-                  $0.usbDeviceID == parent && !$0.isVirtual && $0.isBuiltIn != true
+                  $0.id != 0 && $0.usbDeviceID == parent && $0.groupID == device.id && !$0.isVirtual && $0.isBuiltIn != true
                       && $0.versionNumber == 0x0101 && $0.usbDeviceRelease == 0x0101
                       && !$0.usages.contains(where: { $0.page == 0x59 })
               }) else { return nil }
 
-        func matches(_ number: Int, _ page: Int, _ usage: Int) -> Bool {
+        func matches(_ number: Int, _ page: Int, _ usage: Int, _ input: Int, _ output: Int, _ feature: Int) -> Bool {
             device.interfaces.contains {
                 $0.usbInterfaceNumber == number && $0.primaryUsagePage == page && $0.primaryUsage == usage
+                    && $0.maxInputReportSize == input && $0.maxOutputReportSize == output && $0.maxFeatureReportSize == feature
             }
         }
-        guard matches(0, 1, 6), matches(1, 1, 6), matches(2, 1, 2), matches(5, 0xFF00, 0),
-              let vendor = device.interfaces.first(where: { $0.usbInterfaceNumber == 5 }),
-              vendor.maxInputReportSize == 64, vendor.maxOutputReportSize == 64,
+        guard matches(0, 1, 6, 8, 1, 0), matches(1, 1, 6, 48, 2, 1),
+              matches(2, 1, 2, 8, 0, 0), matches(5, 0xFF00, 0, 64, 64, 0),
               let control = device.interfaces.first(where: fingerprint.matches),
               control.reportLayout?.reports == [.init(kind: .feature, reportID: 0, bitCount: 720)]
         else { return nil }
