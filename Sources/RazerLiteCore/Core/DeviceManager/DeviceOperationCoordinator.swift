@@ -14,12 +14,24 @@ enum DeviceOperation: Sendable {
         case .dpiPrepare, .dpiApply, .pollingPrepare, .pollingApply, .brightnessPrepare, .brightnessApply: []
         }
     }
+
+    var profileField: ProfileField? {
+        switch self {
+        case .mouse, .mouseDPI, .dpiPrepare, .dpiApply: .dpi
+        case .keyboardBrightness, .brightnessPrepare, .brightnessApply: .brightness
+        case .polling, .pollingPrepare, .pollingApply: .polling
+        default: nil
+        }
+    }
 }
+
+enum ProfileField: Hashable { case dpi, brightness, polling }
 
 struct DeviceOperationTicket: Sendable {
     let id = UUID()
     let deviceID: String
     let generation: UUID
+    let connection: UUID
     let operation: DeviceOperation
 }
 
@@ -44,6 +56,9 @@ final class DeviceOperationCoordinator {
         // A more recent user operation supersedes any queued batch action.
         var revision = UUID()
         let route: Route
+        var device: DeviceInfo
+        var connection = UUID()
+        var profileFields: Set<ProfileField> = []
     }
     private struct Reservation {
         let ticket: DeviceOperationTicket
@@ -54,6 +69,11 @@ final class DeviceOperationCoordinator {
     var hasReservations: Bool { !reservations.isEmpty }
     func revision(for deviceID: String) -> UUID? { sessions[deviceID]?.revision }
     func generation(for deviceID: String) -> UUID? { sessions[deviceID]?.generation }
+    func connection(for device: DeviceInfo) -> UUID? {
+        guard let session = sessions[device.id], session.device == device else { return nil }
+        return session.connection
+    }
+    func profileFields(for id: String) -> Set<ProfileField> { sessions[id]?.profileFields ?? [] }
 
     /// Returns IDs whose session changed, so callers can discard cached values too.
     @discardableResult
@@ -69,8 +89,15 @@ final class DeviceOperationCoordinator {
                 // Any sibling change invalidates a topology-bound query.
                 route = .snapshot(device)
             } else { continue }
-            if let old = sessions[device.id], old.route.matches(route) { next[device.id] = old }
-            else { next[device.id] = Session(route: route) }
+            if var old = sessions[device.id], old.route.matches(route) {
+                // Even a temporary sibling change must revoke an old profile destination.
+                if old.device != device {
+                    old.device = device
+                    old.connection = UUID()
+                    old.profileFields.removeAll()
+                }
+                next[device.id] = old
+            } else { next[device.id] = Session(route: route, device: device) }
         }
         let changed = Set(sessions.keys).union(next.keys).filter { sessions[$0]?.generation != next[$0]?.generation }
         sessions = next
@@ -81,7 +108,8 @@ final class DeviceOperationCoordinator {
 
     func begin(_ operation: DeviceOperation, for deviceID: String) -> DeviceOperationTicket? {
         guard reservations[deviceID] == nil, let session = sessions[deviceID] else { return nil }
-        let ticket = DeviceOperationTicket(deviceID: deviceID, generation: session.generation, operation: operation)
+        let ticket = DeviceOperationTicket(deviceID: deviceID, generation: session.generation,
+                                           connection: session.connection, operation: operation)
         sessions[deviceID]?.revision = ticket.id
         reservations[deviceID] = Reservation(ticket: ticket)
         return ticket
@@ -89,6 +117,8 @@ final class DeviceOperationCoordinator {
 
     func isCurrent(_ ticket: DeviceOperationTicket) -> Bool {
         guard let reservation = reservations[ticket.deviceID] else { return false }
+        // Preparation and application are scoped to the complete connection.
+        if ticket.operation.fields.isEmpty, sessions[ticket.deviceID]?.connection != ticket.connection { return false }
         return reservation.ticket.id == ticket.id && !reservation.cancelled
             && sessions[ticket.deviceID]?.generation == ticket.generation
     }
@@ -106,6 +136,12 @@ final class DeviceOperationCoordinator {
     /// Call only once the service has actually returned, including discarded responses.
     func finish(_ ticket: DeviceOperationTicket) {
         guard reservations[ticket.deviceID]?.ticket.id == ticket.id else { return }
+        // A partial topology change can leave the same readable HID control endpoint.
+        // Require a new sample before values from it may be captured in a profile.
+        if let field = ticket.operation.profileField, isCurrent(ticket),
+           sessions[ticket.deviceID]?.connection == ticket.connection {
+            sessions[ticket.deviceID]?.profileFields.insert(field)
+        }
         reservations.removeValue(forKey: ticket.deviceID)
     }
 

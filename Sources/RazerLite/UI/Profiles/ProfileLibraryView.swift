@@ -1,209 +1,263 @@
 import SwiftUI
 import RazerLiteCore
 
-@MainActor
-private final class ProfileLibraryViewState: ObservableObject {
-    @Published var draftName = ""
-    @Published var pendingDelete: MouseDPIProfile?
+@MainActor private final class ProfilePageState: ObservableObject {
+    @Published var name = ""
     @Published var feedback: String?
+    @Published var review: ProfileReview?
+    @Published var checking: ProfileSetting?
+    var checkTask: Task<Void, Never>?
+
+    func dismissReview(_ manager: DeviceManager) {
+        checkTask?.cancel()
+        checkTask = nil
+        checking = nil
+        review?.cancel(in: manager)
+        review = nil
+    }
 }
 
-/// A Synapse-style local preset page. Profile actions are intentionally only
-/// local JSON operations; HID preparation and writing remain in DPIEditorView.
+/// One physical connection. Merely displaying or selecting a preset never runs any query.
 struct ProfileLibraryView: View {
-    let device: DeviceInfo
-    var telemetry: MouseTelemetry?
+    let destination: ProfileDestination
+    @ObservedObject var manager: DeviceManager
     @ObservedObject var profiles: ProfileService
-    var onOpenLibrary: () -> Void = {}
-    var canLoadIntoEditor = true
-    let onLoadIntoEditor: () -> Void
+    @Binding var preview: DeviceProfilePreview?
+    let onOpenLibrary: () -> Void
+    let onEditDPI: (DeviceProfile) -> Void
+    @StateObject private var state = ProfilePageState()
 
-    @Environment(\.colorScheme) private var scheme
-    @StateObject private var state = ProfileLibraryViewState()
-
-    private var theme: RazerTheme { RazerTheme(scheme: scheme) }
-    private var availableProfiles: [MouseDPIProfile] { profiles.profiles(for: device) }
-    private var selected: MouseDPIProfile? { profiles.selectedProfile(for: device) }
-    private var currentDPI: MouseDPIStage? { telemetry?.dpi?.current }
-    private var canSaveCurrent: Bool {
-        guard let currentDPI else { return false }
-        return ViperDPIInput(x: currentDPI.x, y: currentDPI.y).target != nil
+    private var device: DeviceInfo { destination.device }
+    private var busy: Bool { manager.isDeviceBusy(device.id) || state.checking != nil || manager.isSuspended }
+    private var active: DeviceProfilePreview? {
+        guard let preview, preview.destination == destination, preview.isCurrent(in: manager, profiles: profiles) else { return nil }
+        return preview
     }
-    private var currentDPIValidationMessage: String? {
-        guard let currentDPI else { return nil }
-        return ViperDPIInput(x: currentDPI.x, y: currentDPI.y).validationMessage()
+    private var reviewID: UUID? {
+        guard let review = state.review, review.isPending(in: manager), active == review.preview else { return nil }
+        return review.id
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                VStack(alignment: .leading, spacing: 7) {
-                    Text("配置档案").font(.system(size: 24, weight: .semibold))
-                    Text("保存与切换本地 DPI 预设。")
-                        .font(.system(size: 12)).foregroundStyle(.secondary)
-                }
+        let options = profiles.profiles(for: device)
+        let readings = manager.profileReadings(at: destination)
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Label("本地预设", systemImage: "rectangle.stack").font(.headline)
                 Spacer()
-                SmallBadge(title: "本地 · \(availableProfiles.count) 个", color: theme.accent, dot: true)
+                if !options.isEmpty {
+                    Picker("预览预设", selection: Binding(get: { active?.profile.id }, set: { id in
+                        guard let profile = options.first(where: { $0.id == id }) else {
+                            preview = nil
+                            return
+                        }
+                        perform { preview = try profiles.preview(profile, at: destination, manager: manager) }
+                    })) {
+                        Text("选择预设").tag(UUID?.none)
+                        ForEach(options) { Text("\($0.name) · \($0.settingsTitle)").tag(Optional($0.id)) }
+                    }.labelsHidden().accessibilityLabel("预览本地预设").frame(maxWidth: 260).disabled(busy || !profiles.canModify)
+                }
+                Button("管理档案…", action: onOpenLibrary)
             }
-
             if !profiles.canModify {
-                Label(profiles.lastError ?? "本地档案无法修改，原文件已保留。可在设置中查看存储位置。",
-                      systemImage: "exclamationmark.triangle")
-                    .font(.system(size: 12)).foregroundStyle(.orange).textSelection(.enabled)
+                Label(profiles.lastError ?? "未能载入本地档案。", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+            } else if let selected = active, let readings {
+                ProfileComparisonCard(preview: selected, readings: readings, busy: busy, checking: state.checking,
+                                      onCheck: { check($0, preview: selected) },
+                                      onEditDPI: { onEditDPI(selected.profile) })
+            } else if preview != nil {
+                Label("预设或连接已变化，请重新选择。", systemImage: "arrow.clockwise").foregroundStyle(.secondary)
             }
+            if let text = state.feedback {
+                Label(text, systemImage: "info.circle").font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+            }
+            if let readings { captureCard(readings) }
+        }
+        .sheet(item: Binding(get: { state.review }, set: { value in
+            if value == nil { state.dismissReview(manager) }
+        })) { review in
+            confirmation(review)
+        }
+        .onChange(of: reviewID) { id in
+            if id == nil, state.review != nil { state.dismissReview(manager) }
+        }
+        .onChange(of: preview?.id) { id in
+            state.dismissReview(manager)
+            if id != nil { state.feedback = nil }
+        }
+        .onDisappear { state.dismissReview(manager) }
+    }
 
-            SurfaceCard {
-                VStack(alignment: .leading, spacing: 15) {
-                    HStack {
-                        Label("保存当前 DPI", systemImage: "plus.circle")
-                            .font(.system(size: 13, weight: .medium))
-                        Spacer()
-                        SmallBadge(title: currentDPI == nil ? "尚未读取" : "已读取", color: currentDPI == nil ? .secondary : theme.accent)
-                    }
-                    if let currentDPI {
-                        Text("本次读取的当前第 \(telemetry?.dpi?.activeStage ?? 0) 档：X \(currentDPI.x) / Y \(currentDPI.y) DPI")
-                            .font(.system(size: 11)).foregroundStyle(.secondary)
-                        if let message = currentDPIValidationMessage {
-                            Text("\(message) 可在本地档案中新建目标预设。")
-                                .font(.system(size: 10)).foregroundStyle(.orange)
-                        }
+    private func captureCard(_ readings: ProfileReadings) -> some View {
+        SurfaceCard {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Label("本次连接的读数", systemImage: "tray.and.arrow.down").font(.system(size: 13, weight: .medium))
+                    Spacer()
+                    Button {
+                        state.feedback = nil
+                        Task { await manager.refreshProfileReadings(at: destination) }
+                    } label: {
+                        Label("读取设置", systemImage: "arrow.clockwise")
+                    }.disabled(busy)
+                    .help(device.kind == .keyboard ? "只查询亮度与回报率" : "只查询 DPI 与回报率")
+                }
+                HStack(spacing: 16) {
+                    if readings.target == .viperV4ProDPI {
+                        current(readings.dpi.map { "第 \($0.activeStage) 档" } ?? "当前档 DPI",
+                                value: readings.dpi.map { ProfileSetting.dpi(x: $0.current.x, y: $0.current.y).value },
+                                invalid: readings.dpi != nil && readings.editableDPI == nil,
+                                issue: manager.mouseReadouts[device.id]?.issues.first { $0.field != "battery" }?.message)
                     } else {
-                        Text("先读取状态，再保存当前 DPI。")
-                            .font(.system(size: 11)).foregroundStyle(.secondary)
+                        current("亮度", value: readings.brightnessPercent.map { "\($0)%" }, invalid: false,
+                                issue: manager.keyboardBrightnessReadouts[device.id]?.issue?.message)
                     }
-                    HStack(spacing: 12) {
-                        TextField("例如：办公 / 竞技", text: $state.draftName)
-                            .textFieldStyle(.roundedBorder).frame(maxWidth: 280)
-                            .disabled(!profiles.canModify)
-                            .accessibilityLabel("当前 DPI 预设名称")
-                        Button("保存到本地") { saveCurrent() }
-                            .disabled(!profiles.canModify || !canSaveCurrent || ProfileNameValidation.message(for: state.draftName) != nil)
-                        Spacer(minLength: 0)
+                    Divider().frame(height: 18)
+                    current("回报率", value: readings.pollingHertz.map { "\($0) Hz" },
+                            invalid: readings.pollingHertz != nil && readings.editableRate == nil,
+                            issue: manager.pollingReadouts[device.id]?.issue?.message)
+                    Spacer(minLength: 0)
+                }
+                if readings.canSave {
+                    HStack {
+                        TextField("预设名称", text: $state.name).textFieldStyle(.roundedBorder)
+                            .frame(maxWidth: 250).accessibilityLabel("新预设名称")
+                        Button("保存到本地") {
+                            perform {
+                                _ = try profiles.saveReadings(readings, name: state.name, at: destination, manager: manager)
+                                state.name = ""
+                                preview = nil
+                                state.feedback = "已保存当前可用的设置。"
+                            }
+                        }.disabled(busy || ProfileNameValidation.message(for: state.name) != nil)
+                        Text("仅保存可用项").font(.caption).foregroundStyle(.secondary)
+                    }.disabled(!profiles.canModify)
+                    if !state.name.isEmpty, let error = ProfileNameValidation.message(for: state.name) {
+                        Text(error).font(.caption).foregroundStyle(.orange)
                     }
-                    if profiles.canModify, let message = ProfileNameValidation.message(for: state.draftName) {
-                        Text(message).font(.system(size: 11)).foregroundStyle(.secondary)
-                    }
+                } else {
+                    Text("读取后可保存设置，也可以在本地档案中新建预设。").font(.caption).foregroundStyle(.secondary)
                 }
             }
+        }
+    }
 
-            SurfaceCard {
-                VStack(alignment: .leading, spacing: 13) {
-                    HStack {
-                        Label("本地 DPI 预设", systemImage: "rectangle.stack")
-                            .font(.system(size: 13, weight: .medium))
-                        Spacer()
-                        Button("管理全部预设", action: onOpenLibrary).controlSize(.small)
-                    }
-                    Text("载入预设只填入编辑器，确认后才会应用到设备。")
-                        .font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    if availableProfiles.isEmpty {
-                        VStack(spacing: 9) {
-                            Image(systemName: "rectangle.stack.badge.plus").font(.system(size: 25, weight: .light))
-                                .foregroundStyle(.secondary)
-                            Text(profiles.canModify ? "还没有本地预设" : "档案未载入").font(.system(size: 12, weight: .medium))
-                            Text(profiles.canModify ? "可保存当前 DPI，也可在本地档案中新建。" : "原文件已保留，请先检查档案存储。")
-                                .font(.system(size: 10)).foregroundStyle(.secondary)
-                        }.frame(maxWidth: .infinity).padding(.vertical, 24)
-                    } else {
-                        VStack(spacing: 8) {
-                            ForEach(availableProfiles) { profile in profileRow(profile) }
-                        }
-                    }
+    private func current(_ title: String, value: String?, invalid: Bool, issue: String?) -> some View {
+        HStack(spacing: 6) {
+            Text(title).foregroundStyle(.secondary)
+            Text(value ?? (issue == nil ? "未读取" : "读取失败")).monospacedDigit()
+            if invalid { Text("不保存").foregroundStyle(.orange) }
+        }.font(.callout).help(issue ?? (invalid ? "设备原值超出可设置范围，不会取整保存。" : title))
+    }
+
+    private func perform(_ action: () throws -> Void) {
+        state.feedback = nil
+        do { try action() } catch { state.feedback = error.localizedDescription }
+    }
+
+    private func check(_ setting: ProfileSetting, preview selected: DeviceProfilePreview) {
+        guard !busy, active == selected else { return }
+        state.feedback = nil
+        state.checking = setting
+        state.checkTask = Task { @MainActor in
+            defer { if !Task.isCancelled { state.checking = nil; state.checkTask = nil } }
+            do {
+                let review = try await selected.prepare(setting, in: manager, profiles: profiles)
+                guard !Task.isCancelled, active == selected else { review.cancel(in: manager); return }
+                state.review = review
+            } catch {
+                if !Task.isCancelled { state.feedback = error.localizedDescription }
+            }
+        }
+    }
+
+    @ViewBuilder private func confirmation(_ review: ProfileReview) -> some View {
+        let suffix = DeviceDashboard.suffix(for: device, in: manager.physicalDevices)
+        let cancel = { state.dismissReview(manager) }
+        let confirm = {
+            if state.review?.id == review.id {
+                state.review = nil
+                Task { @MainActor in
+                    guard active == review.preview else { review.cancel(in: manager); return }
+                    do {
+                        try await review.confirm(in: manager, profiles: profiles)
+                        if active == review.preview { state.feedback = outcome(review) }
+                    } catch { state.feedback = error.localizedDescription }
                 }
             }
-
-            HStack(alignment: .top, spacing: 9) {
-                Image(systemName: "lock").font(.system(size: 11)).foregroundStyle(theme.accent)
-                Text("适用于 Viper V4 Pro · USB。同型号设备共享本地预设选择。")
-                    .font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }.padding(.horizontal, 3)
         }
-        .onAppear { seedDraftNameIfNeeded() }
-        .onChange(of: telemetry?.dpi?.activeStage) { _ in seedDraftNameIfNeeded() }
-        .confirmationDialog("删除本地预设？", isPresented: Binding(get: { state.pendingDelete != nil }, set: { if !$0 { state.pendingDelete = nil } })) {
-            if let profile = state.pendingDelete {
-                Button("删除「\(profile.name)」", role: .destructive) { delete(profile) }
-                    .disabled(!profiles.canModify)
-            }
-            Button("取消", role: .cancel) { state.pendingDelete = nil }
-        } message: {
-            Text("仅删除本机预设，不改变设备设置。")
+        switch review.change {
+        case .dpi(let plan):
+            DPIConfirmationView(plan: plan, suffix: suffix, isSimulation: manager.isSimulation, onCancel: cancel, onConfirm: confirm)
+        case .brightness(let plan):
+            BrightnessConfirmationView(plan: plan, suffix: suffix, isSimulation: manager.isSimulation, onCancel: cancel, onConfirm: confirm)
+        case .polling(let plan):
+            PollingRateConfirmationView(plan: plan, suffix: suffix, isSimulation: manager.isSimulation, onCancel: cancel, onConfirm: confirm)
         }
-        .alert("本地档案", isPresented: Binding(get: { state.feedback != nil || (profiles.canModify && profiles.lastError != nil) }, set: { value in
-            if !value { state.feedback = nil; if profiles.canModify { profiles.clearError() } }
-        })) {
-            Button("好") { state.feedback = nil; if profiles.canModify { profiles.clearError() } }
-        } message: { Text(state.feedback ?? profiles.lastError ?? "未知错误") }
     }
 
-    private func profileRow(_ profile: MouseDPIProfile) -> some View {
-        let isSelected = selected?.id == profile.id
-        return HStack(spacing: 14) {
-            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                .foregroundStyle(isSelected ? theme.accent : .secondary).font(.system(size: 16))
-            VStack(alignment: .leading, spacing: 4) {
-                Text(profile.name).font(.system(size: 12, weight: isSelected ? .semibold : .medium))
-                Text("X \(profile.x) / Y \(profile.y) DPI · 本地预设")
-                    .font(.system(size: 10)).foregroundStyle(.secondary)
-            }
-            Spacer()
-            if isSelected { SmallBadge(title: "本地已选", color: theme.accent) }
-            Button("载入编辑器") { select(profile) }.controlSize(.small)
-                .disabled(!profiles.canModify || !canLoadIntoEditor)
-            Button(role: .destructive) { state.pendingDelete = profile } label: {
-                Image(systemName: "trash").font(.system(size: 11))
-            }.buttonStyle(.borderless).help("删除本地预设").disabled(!profiles.canModify)
+    private func outcome(_ review: ProfileReview) -> String {
+        let id = device.id
+        let unknown = "未取得本次读回，请手动读取设置。"
+        switch review.change {
+        case .dpi: return manager.dpiErrors[id] ?? manager.dpiWriteResults[id]?.message ?? unknown
+        case .brightness: return manager.brightnessWriteErrors[id] ?? manager.brightnessWriteResults[id]?.message ?? unknown
+        case .polling: return manager.pollingWriteErrors[id] ?? manager.pollingWriteResults[id]?.message ?? unknown
         }
-        .padding(.horizontal, 13).padding(.vertical, 11)
-        .background(isSelected ? theme.accent.opacity(0.075) : theme.elevated.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
-        .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(isSelected ? theme.accent.opacity(0.28) : theme.line) }
     }
-
-    private func seedDraftNameIfNeeded() {
-        guard state.draftName.isEmpty, let currentDPI else { return }
-        state.draftName = "DPI \(currentDPI.x)"
-    }
-
-    private func saveCurrent() {
-        guard let currentDPI else { return }
-        do {
-            let saved = try profiles.save(name: state.draftName, for: device, x: currentDPI.x, y: currentDPI.y)
-            state.draftName = ""
-            state.feedback = "已保存「\(saved.name)」，它已成为当前本地选择。"
-        } catch { state.feedback = error.localizedDescription }
-    }
-
-    private func select(_ profile: MouseDPIProfile) {
-        guard canLoadIntoEditor else { return }
-        do {
-            try profiles.select(profile, for: device)
-            onLoadIntoEditor()
-        } catch { state.feedback = error.localizedDescription }
-    }
-
-    private func delete(_ profile: MouseDPIProfile) {
-        defer { state.pendingDelete = nil }
-        do {
-            try profiles.delete(profile)
-            state.feedback = "已从本地移除「\(profile.name)」。"
-        } catch { state.feedback = error.localizedDescription }
-    }
-
 }
 
-struct ProfileUnavailableView: View {
-    let device: DeviceInfo
+struct ProfileComparisonCard: View {
+    let preview: DeviceProfilePreview
+    let readings: ProfileReadings
+    let busy: Bool
+    let checking: ProfileSetting?
+    let onCheck: (ProfileSetting) -> Void
+    let onEditDPI: () -> Void
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
+        let accent = RazerTheme(scheme: scheme).accent
         SurfaceCard {
-            VStack(spacing: 14) {
-                Image(systemName: "rectangle.stack.badge.xmark").font(.system(size: 34, weight: .light))
-                    .foregroundStyle(RazerTheme(scheme: scheme).accent)
-                Text("暂不支持此设备的档案").font(.system(size: 20, weight: .semibold))
-                Text("目前仅支持 Viper V4 Pro 的本地 DPI 预设。")
-                    .font(.system(size: 11)).foregroundStyle(.secondary).multilineTextAlignment(.center).lineSpacing(4)
-            }.padding(.vertical, 58).frame(maxWidth: .infinity)
+            VStack(alignment: .leading, spacing: 15) {
+                HStack {
+                    Text(preview.profile.name).font(.system(size: 18, weight: .semibold)).lineLimit(2)
+                    SmallBadge(title: "预览", color: accent)
+                    Spacer()
+                    if preview.profile.x != nil {
+                        Button("在性能页编辑 DPI", action: onEditDPI).disabled(busy).controlSize(.small)
+                    }
+                }
+                ForEach(preview.profile.settings, id: \.self) { setting in
+                    let current = readings.current(for: setting)
+                    Divider()
+                    HStack(spacing: 12) {
+                        Label(setting.title, systemImage: symbol(setting)).frame(width: 108, alignment: .leading)
+                        Spacer(minLength: 0)
+                        if current != setting {
+                            Text(current?.value ?? "未读取").foregroundStyle(.secondary)
+                            Image(systemName: "arrow.right").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Text(setting.value).fontWeight(.medium)
+                        Spacer(minLength: 0)
+                        if current == setting {
+                            Label("读数一致", systemImage: "checkmark.circle").foregroundStyle(accent).frame(width: 100)
+                        } else {
+                            Button(checking == setting ? "检查中…" : "检查变更…") { onCheck(setting) }
+                                .disabled(busy).frame(width: 100).accessibilityLabel("检查\(setting.title)变更")
+                        }
+                    }.font(.system(size: 12)).monospacedDigit()
+                }
+                Text("只修改单独确认的项目。写入前会重新读取设备。").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func symbol(_ setting: ProfileSetting) -> String {
+        switch setting {
+        case .dpi: "scope"
+        case .brightness: "sun.max"
+        case .polling: "waveform.path"
         }
     }
 }

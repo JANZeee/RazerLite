@@ -13,7 +13,7 @@ RazerLite 根据 macOS 发布的 HID 属性识别下列键盘。所有接口须�
 | 3 | `0C:01` | 消费者控制，Feature 90 字节 |
 | 5 | `FF00:00` | 厂商自定义，Input 和 Output 各 64 字节 |
 
-`bcdDevice` 和 `VersionNumber` 均为 `0x0101`。尚未查询固件版本。上述长度无法确定控制指令、区域或响应格式，不能据此沿用 Reclusa 的适配器。0.17.0 已根据官方 728 模块加入[手动试读亮度](PHASE017_HUNTSMAN.md)。本次未连接此型号，3 号接口的描述符布局与真实响应均待核对。没有开放调光、回报率、按键、触发行程或板载配置修改。
+`bcdDevice` 和 `VersionNumber` 均为 `0x0101`。尚未查询固件版本。上述长度无法确定控制指令、区域或响应格式，不能据此沿用 Reclusa 的适配器。0.17.0 已根据官方 728 模块加入[手动试读亮度](PHASE017_HUNTSMAN.md)。在 [0.19.0 的被动枚举](PHASE019_PROFILES.md)中，五个接口均匹配，3 号接口描述符通过唯一无编号 720 位 Feature 报告检查。真实亮度响应仍待核对。没有开放调光、回报率、按键、触发行程或板载配置修改。
 
 - [雷蛇官方产品支持页（RZ03-0551）](https://mysupport.razer.com/app/answers/detail/a_id/20362)列出 Chroma RGB 和最高 8000 Hz 回报率。实际回报率尚未读取。[Synapse Web 发布说明](https://insider.razer.com/synapse-web-68/27-january-2026-beta-synapse-web-85964)确认网页版支持此型号。这里的 VID、PID 和接口信息取自本机枚举。
 - [EasyRazer 支持表](https://github.com/janeblower/easyrazer/blob/master/docs/en/supported.md)列出 `1532:02D8`，其中灯光和模拟触发等实现标记为未经真机验证。[OpenRazer 固定版本的键盘目录](https://github.com/openrazer/openrazer/blob/477f4d6d3ab7e9deb6310d5bd3742560c5cbe80d/driver/razerkbd_driver.h)未收录该 PID。

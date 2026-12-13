@@ -114,28 +114,28 @@ struct MenuBarView: View {
 
     @ViewBuilder
     private var localProfilesMenu: some View {
-        let supported = manager.physicalDevices.filter { ProfileDeviceTarget(device: $0) != nil }
+        let supported = manager.physicalDevices.filter { manager.profileDestination(for: $0) != nil }
         Divider()
-        Menu("本地 DPI 档案") {
+        Menu("本地档案") {
             if !profiles.canModify {
                 Text("本地档案不可用，请打开档案查看原因")
             } else {
                 ForEach(supported) { device in
                     let options = profiles.profiles(for: device)
+                    let destination = manager.profileDestination(for: device)
+                    let title = device.presentation.name + DeviceDashboard.suffix(for: device, in: manager.physicalDevices)
                     if options.isEmpty {
-                        Text("\(device.presentation.name)：暂无本地预设")
+                        Text("\(title) · 暂无预设")
                     } else {
-                        Menu(device.presentation.name + DeviceDashboard.suffix(for: device, in: manager.physicalDevices)) {
+                        Menu(title) {
+                            Text("选择后预览，应用时逐项确认")
                             ForEach(options) { profile in
                                 Button {
-                                    select(profile, for: device)
+                                    guard let destination else { return }
+                                    select(profile, at: destination)
                                 } label: {
-                                    if profiles.selectedProfile(for: device)?.id == profile.id {
-                                        Label(profileTitle(profile), systemImage: "checkmark")
-                                    } else {
-                                        Text(profileTitle(profile))
-                                    }
-                                }.disabled(manager.isSuspended || manager.isDeviceBusy(device.id))
+                                    Text("\(profile.name) · \(profile.settingsTitle)")
+                                }.disabled(destination == nil || manager.isDeviceBusy(device.id))
                             }
                         }
                     }
@@ -149,22 +149,9 @@ struct MenuBarView: View {
         }
     }
 
-    private func profileTitle(_ profile: MouseDPIProfile) -> String {
-        let value = profile.x == profile.y ? "\(profile.x)" : "\(profile.x) / \(profile.y)"
-        return "\(profile.name) · \(value) DPI"
-    }
-
-    private func select(_ profile: MouseDPIProfile, for device: DeviceInfo) {
+    private func select(_ profile: DeviceProfile, at destination: ProfileDestination) {
         do {
-            guard let current = manager.physicalDevices.first(where: { $0.id == device.id }),
-                  profile.target.matches(current) else { throw ProfileLibraryError.profileDoesNotMatchDevice }
-            guard !manager.isSuspended, !manager.isDeviceBusy(current.id) else {
-                manager.reportError("设备正在处理其他操作，请稍后载入预设。")
-                openDeviceWindow()
-                return
-            }
-            try profiles.select(profile, for: current)
-            workspace.loadProfile(profile, for: current)
+            try workspace.loadProfile(profile, at: destination, manager: manager, profiles: profiles)
             openDeviceWindow()
         } catch {
             workspace.section = .profiles

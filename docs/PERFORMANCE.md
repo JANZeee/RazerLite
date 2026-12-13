@@ -48,3 +48,20 @@ rg 'Timer|scheduledTimer|IOHIDDeviceOpen|IOHIDManagerOpen|IOHIDDeviceSetReport|I
 蓝牙电量属性缺失时，只在显式读取操作中启动一次 system_profiler，输出最多 4 MiB，单次子进程时限 8 秒，串行执行。它不是常驻组件，也没有周期性扫描。应分别采样启动后、读取进行中、读取完成后以及主窗口关闭后的状态；瞬时子进程的成本不能仅靠主应用 PID 的 RSS/CPU 覆盖。测量系统快照成本时，应单独记录该操作的耗时和子进程峰值。
 
 0.5.0 的初步短样本见 VALIDATION.md 和 build/system-battery-*-summary.json；不能将短样本里的零增量解释成绝对零 CPU，或代替长期唤醒/功耗测试。
+
+## 独立测量本地档案窗口
+
+在普通 macOS 桌面会话中运行以下命令。脚本会前置一个临时副本，采样期间不要与该副本交互。
+
+```sh
+./scripts/build-app.sh release
+xcrun swift scripts/measure-profiles.swift --also-hidden
+```
+
+脚本校验构建类型与签名，复制应用，分配临时 Bundle ID 并重新本地签名。用临时主目录准备鼠标和键盘各一份测试预设，通过启动参数选中「本地档案」，关闭电量自动刷新、提醒和跨品牌扩展。复制版沿用真实系统发现，测试不点击设备控件。结束时只请求退出自己启动的副本。
+
+启动计时从 NSWorkspace 打开副本前开始，至窗口列表里第一次出现属于该进程的主窗口为止。观察间隔约 20 毫秒。只读进程和窗口元数据，不抓取屏幕。窗口尺寸阈值为 800 × 460。该耗时受启动服务和系统缓存影响，不能代替首帧绘制或可操作耗时。
+
+窗口出现后预热 5 秒，通过 `measure-native.py` 采样 30 秒。传入 `--also-hidden` 则请求隐藏该应用，等候 5 秒后再采样 30 秒。采样前后检查窗口是否仍存在且符合预期显示状态，期间不锁定前台。结果位于 `build/profile-window-<pid>.json` 和 `build/profile-hidden-<pid>.json`。隐藏保留已打开的窗口和内容。验证关闭主窗口、仅菜单栏常驻的开销仍应使用本文开头的步骤。
+
+见 [0.19.0 的测量数据和限制](PHASE019_PROFILES.md#资源采样)。

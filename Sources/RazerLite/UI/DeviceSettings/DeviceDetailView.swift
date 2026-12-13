@@ -4,8 +4,12 @@ import RazerLiteCore
 @MainActor
 final class DeviceDetailState: ObservableObject {
     @Published var page = DevicePage.overview {
-        didSet { if page != .controls { profileLoadRequest = nil } }
+        didSet {
+            if page != .controls { profileLoadRequest = nil }
+            if page != .profiles && page != .controls { preview = nil }
+        }
     }
+    @Published var preview: DeviceProfilePreview?
     @Published var profileLoadRequest: DPIProfileLoadRequest?
 
 }
@@ -22,7 +26,10 @@ struct DeviceDetailView: View {
         // Bind each click to the session that presented the controls.
         let target = manager.batteryTarget(for: device)
         ScrollView {
-            DevicePageContent(device: device, logs: manager.logs, state: state,
+            // Resolve the navigation intent first. In particular, a profile preview
+            // must never briefly mount the keyboard overview and trigger power reads.
+            if workspace.navigationRequest?.deviceID != device.id {
+                DevicePageContent(device: device, logs: manager.logs, state: state,
                               telemetry: manager.mouseReadouts[device.id],
                               isReading: manager.readingDeviceIDs.contains(device.id),
                               onRead: { request(target) { await manager.readMouseState(for: device.id) } },
@@ -35,6 +42,7 @@ struct DeviceDetailView: View {
                               onReadCharging: { request(target) { await manager.readChargingState(for: device.id) } },
                               dpiManager: manager, profiles: profiles, onOpenProfileLibrary: { workspace.section = .profiles })
                 .padding(28).frame(maxWidth: 1060).frame(maxWidth: .infinity)
+            }
         }.background(RazerTheme(scheme: scheme).canvas)
         .onAppear { consumeNavigationRequest() }
         .onChange(of: workspace.navigationRequest?.id) { _ in consumeNavigationRequest() }
@@ -52,7 +60,12 @@ struct DeviceDetailView: View {
         // Read after publication: @Published's publisher emits before the
         // stored property changes, so consuming it inside onReceive can race.
         guard let request = workspace.navigationRequest, request.deviceID == device.id else { return }
-        state.profileLoadRequest = request.profileLoad
+        state.profileLoadRequest = nil
+        state.preview = request.preview
+        if let preview = request.preview, !preview.isCurrent(in: manager, profiles: profiles) {
+            state.preview = nil
+            manager.reportError("设备连接或预设已变化，请重新选择。")
+        }
         state.page = request.page
         workspace.navigationRequest = nil
     }
@@ -93,11 +106,17 @@ struct DevicePageContent: View {
     private var pages: [DevicePage] {
         var result: [DevicePage] = [.overview]
         if MouseReadService.canRead(device) || ReclusaBrightnessReadService.canRead(device) { result.append(.controls) }
-        if ProfileDeviceTarget(device: device) != nil { result.append(.profiles) }
+        if state.page == .profiles || ProfileDeviceTarget(device: device) != nil { result.append(.profiles) }
         result.append(.information)
         return result
     }
     private var selectedPage: DevicePage { pages.contains(state.page) ? state.page : .overview }
+    private var editorProfile: DeviceProfile? {
+        guard let preview = state.preview, let manager = dpiManager, preview.destination.device == device,
+              preview.isCurrent(in: manager, profiles: profiles), state.profileLoadRequest?.profile == preview.profile,
+              preview.profile.x != nil else { return nil }
+        return preview.profile
+    }
     private var displayName: String {
         device.presentation.name + DeviceDashboard.suffix(for: device, in: dpiManager?.devices ?? [])
     }
@@ -230,9 +249,13 @@ struct DevicePageContent: View {
                                      pollingDisabled: isReading || isReadingCharging || (dpiManager?.isSuspended == true || dpiManager?.drainingOperationIDs.contains(device.id) == true || dpiManager?.readingBatteryIDs.contains(device.id) == true)
                                         || dpiManager?.isDeviceBusy(device.id) == true,
                                      onReadPolling: onReadPolling)
-                    if let dpiManager, MouseReadService.canRead(device) {
-                        DPIEditorView(device: device, manager: dpiManager, selectedProfile: profiles.selectedProfile(for: device),
+                    if state.profileLoadRequest != nil && editorProfile == nil {
+                        Text("原预设或连接已变化，请重新载入。").foregroundStyle(.secondary)
+                        Button("返回档案") { state.page = .profiles }
+                    } else if let dpiManager, MouseReadService.canRead(device) {
+                        DPIEditorView(device: device, manager: dpiManager, selectedProfile: editorProfile,
                                       profileLoadRequest: state.profileLoadRequest)
+                        .id(dpiManager.profileDestination(for: device))
                         .task(id: target) {
                             guard let target, await dpiManager.waitUntilAvailable(for: device.id),
                                   dpiManager.devices.contains(device), dpiManager.batteryTarget(for: device) == target else { return }
@@ -249,16 +272,15 @@ struct DevicePageContent: View {
                 }
             case .buttons: ButtonMappingPanel()
             case .profiles:
-                if ProfileDeviceTarget(device: device) != nil {
-                    ProfileLibraryView(device: device, telemetry: telemetry, profiles: profiles, onOpenLibrary: onOpenProfileLibrary,
-                                       canLoadIntoEditor: dpiManager?.isSuspended != true && dpiManager?.isDeviceBusy(device.id) != true) {
-                        if let profile = profiles.selectedProfile(for: device) {
-                            state.profileLoadRequest = DPIProfileLoadRequest(profile: profile)
-                        }
+                if let manager = dpiManager, let destination = manager.profileDestination(for: device) {
+                    ProfileLibraryView(destination: destination, manager: manager, profiles: profiles, preview: $state.preview,
+                                       onOpenLibrary: onOpenProfileLibrary) { selected in
+                        state.profileLoadRequest = DPIProfileLoadRequest(profile: selected)
                         state.page = .controls
-                    }
+                    }.id(destination)
                 } else {
-                    ProfileUnavailableView(device: device)
+                    Text("当前连接的版本或接口未匹配，仍可离线管理预设。").foregroundStyle(.secondary)
+                    Button("管理本地档案", action: onOpenProfileLibrary)
                 }
             case .information: DeviceInformationView(device: device, logs: logs, assessment: assessment)
             }
@@ -336,16 +358,22 @@ struct DevicePageContent: View {
                                 detail: "查看与调整鼠标灵敏度",
                                 badge: telemetry?.dpi != nil ? "已读取" : "未读取") { state.page = .controls }
                     if ProfileDeviceTarget(device: device) != nil {
-                        FeatureTile(title: "档案", icon: "rectangle.stack", headline: "DPI 预设",
-                                    detail: profiles.selectedProfile(for: device)?.name ?? "保存常用灵敏度",
+                        FeatureTile(title: "档案", icon: "rectangle.stack", headline: "鼠标预设",
+                                    detail: "保存 DPI 与回报率",
                                     badge: "本地") { state.page = .profiles }
                     }
                 }
             } else if ReclusaBrightnessReadService.canRead(device) {
                 let brightness = dpiManager?.keyboardBrightnessReadouts[device.id]
-                FeatureTile(title: "键盘设置", icon: "sun.max", headline: "亮度与回报率",
-                            detail: "拖动亮度条即可调整", badge: brightness?.hasValue == true ? brightness?.percent.map { "亮度 \($0)%" } ?? "已读取" : "未读取") {
-                    state.page = .controls
+                HStack(alignment: .top, spacing: 15) {
+                    FeatureTile(title: "键盘设置", icon: "sun.max", headline: "亮度与回报率",
+                                detail: "拖动亮度条即可调整", badge: brightness?.hasValue == true ? brightness?.percent.map { "亮度 \($0)%" } ?? "已读取" : "未读取") {
+                        state.page = .controls
+                    }
+                    if ProfileDeviceTarget(device: device) != nil {
+                        FeatureTile(title: "档案", icon: "rectangle.stack", headline: "键盘预设",
+                                    detail: "保存亮度与回报率", badge: "本地") { state.page = .profiles }
+                    }
                 }
             } else if device.hasHuntsmanShortcuts {
                 if let dpiManager {

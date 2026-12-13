@@ -143,6 +143,7 @@ public final class OfflineScenarioSession: ObservableObject {
     }
 
     public func finishReads() async { await services.releaseReads() }
+    public var operationLog: [String] { get async { await services.operations } }
     public func simulateBatteryTimeouts() async -> BatteryBatchResult? {
         guard scenario == .desktop else { return nil }
         let token = generation
@@ -351,12 +352,13 @@ actor OfflineServices {
     }
     func preparePolling(_ device: DeviceInfo, hertz: Int) async throws -> PollingRatePlan {
         guard PollingRateControlService.supportedRates(for: device).contains(hertz) else { throw DeviceQueryError.malformed("模拟：不支持的回报率") }
-        guard let interface = PollingRateReadService.controlInterface(in: device) else { throw DeviceQueryError.unavailableInterface }
+        guard let (route, interface) = PollingRateRoute.resolve(device) else { throw DeviceQueryError.unavailableInterface }
         let value = await read(device, operation: "prepare-polling")
         guard value.issue == nil else { throw DeviceQueryError.malformed("模拟：无法取得回报率基线。") }
         guard value.polling != hertz else { throw DeviceQueryError.malformed("模拟：目标回报率未变化。") }
         return PollingRatePlan(deviceID: device.id, deviceName: "模拟 · \(device.product)", before: value.polling,
-            after: hertz, interface: interface, issuedAt: outcome == .expired ? .now.advanced(by: .seconds(-61)) : .now)
+            after: hertz, interface: interface, issuedAt: outcome == .expired ? .now.advanced(by: .seconds(-61)) : .now,
+            route: route)
     }
     func applyPolling(_ plan: PollingRatePlan) async -> PollingRateWriteResult {
         operations.append("apply-polling:\(plan.deviceID)")

@@ -90,7 +90,8 @@ public struct DPIProfileDraft: Sendable {
     }
 
     private mutating func load(_ profile: MouseDPIProfile) {
-        input = ViperDPIInput(x: profile.x, y: profile.y)
+        guard profile.target == .viperV4ProDPI, let x = profile.x, let y = profile.y else { return }
+        input = ViperDPIInput(x: x, y: y)
         source = .profile
         loadedProfileID = profile.id
     }

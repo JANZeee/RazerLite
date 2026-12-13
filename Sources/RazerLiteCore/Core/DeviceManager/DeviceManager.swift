@@ -97,6 +97,15 @@ public final class DeviceManager: ObservableObject {
     public var virtualDevices: [DeviceInfo] { devices.filter(\.isVirtual) }
     public var interfaceCount: Int { interfaces.count }
 
+    public func profileDestination(for device: DeviceInfo) -> ProfileDestination? {
+        guard isMonitoring, !isSuspended, devices.contains(device),
+              let connection = operations.connection(for: device),
+              let target = ProfileDeviceTarget(device: device), target.canPreview(on: device) else { return nil }
+        return .init(device: device, connection: connection)
+    }
+
+    func profileFields(for id: String) -> Set<ProfileField> { operations.profileFields(for: id) }
+
     public init(discovery: any HIDDiscovering = HIDDiscovery(), mouseReader: any MouseStatusReading = MouseReadService(),
                 dpiController: any MouseDPIControlling = MouseDPIService(),
                 systemBatteryReader: any SystemBatteryReadingService = SystemBatteryService(),
@@ -495,6 +504,10 @@ public final class DeviceManager: ObservableObject {
     }
 
     public func prepareDPIChange(for deviceID: String, x: Int, y: Int) async {
+        _ = await makeDPIPlan(for: deviceID, x: x, y: y)
+    }
+
+    func makeDPIPlan(for deviceID: String, x: Int, y: Int) async -> MouseDPIPlan? {
         await prepareDPIChange(for: deviceID) { [dpiController] device in
             try await dpiController.prepare(device, x: x, y: y)
         }
@@ -526,12 +539,13 @@ public final class DeviceManager: ObservableObject {
             backend: .viperV4USB, percent: previous.batteryPercent, acquiredAt: previous.readAt, source: .device, issue: issue)
     }
 
-    private func prepareDPIChange(for deviceID: String, prepare: (DeviceInfo) async throws -> MouseDPIPlan) async {
+    @discardableResult
+    private func prepareDPIChange(for deviceID: String, prepare: (DeviceInfo) async throws -> MouseDPIPlan) async -> MouseDPIPlan? {
         guard isMonitoring, !isSuspended, !Task.isCancelled, !operations.isBusy(deviceID),
               dpiRequests[deviceID] == nil, pendingDPIChanges[deviceID] == nil, pendingPollingChanges[deviceID] == nil, pendingBrightnessChanges[deviceID] == nil,
               let device = devices.first(where: { $0.id == deviceID }),
               let interface = ViperV4Adapter.controlInterface(in: device),
-              let ticket = operations.begin(.dpiPrepare, for: deviceID) else { return }
+              let ticket = operations.begin(.dpiPrepare, for: deviceID) else { return nil }
         let token = UUID()
         defer {
             if dpiRequests[deviceID]?.token == token {
@@ -560,7 +574,7 @@ public final class DeviceManager: ObservableObject {
             }
             guard isMonitoring, !Task.isCancelled, operations.isCurrent(ticket), dpiRequests[deviceID]?.token == token else {
                 plan.invalidate()
-                return
+                return nil
             }
             guard plan.deviceID == deviceID, ViperV4Adapter.isSameInterface(plan.interface, expected: interface) else {
                 plan.invalidate()
@@ -572,10 +586,12 @@ public final class DeviceManager: ObservableObject {
             mouseReadingInterfaces[deviceID] = plan.interface
             rememberSuccessfulReadings(for: device, fields: ["dpi", "stages"])
             record("\(device.product) DPI 变更已准备；等候用户确认，尚未写入。")
+            return plan
         } catch {
-            guard !Task.isCancelled, operations.isCurrent(ticket), dpiRequests[deviceID]?.token == token else { return }
+            guard !Task.isCancelled, operations.isCurrent(ticket), dpiRequests[deviceID]?.token == token else { return nil }
             dpiErrors[deviceID] = error.localizedDescription
             record("DPI 准备失败：\(error.localizedDescription)", isError: true, presentError: false)
+            return nil
         }
     }
 
@@ -671,10 +687,14 @@ public final class DeviceManager: ObservableObject {
     }
 
     public func preparePollingChange(for deviceID: String, hertz: Int) async {
+        _ = await makePollingPlan(for: deviceID, hertz: hertz)
+    }
+
+    func makePollingPlan(for deviceID: String, hertz: Int) async -> PollingRatePlan? {
         guard isMonitoring, !isSuspended, !Task.isCancelled, !isDeviceBusy(deviceID),
               let device = devices.first(where: { $0.id == deviceID }),
               let interface = PollingRateReadService.controlInterface(in: device),
-              let ticket = operations.begin(.pollingPrepare, for: deviceID) else { return }
+              let ticket = operations.begin(.pollingPrepare, for: deviceID) else { return nil }
         defer { finishOperation(ticket) }
         syncOperationActivity()
         pollingWriteErrors.removeValue(forKey: deviceID)
@@ -685,8 +705,8 @@ public final class DeviceManager: ObservableObject {
         hasRequestedQueries = true
         do {
             let plan = try await pollingController.prepare(device, hertz: hertz)
-            guard !Task.isCancelled, operations.isCurrent(ticket), isMonitoring else { plan.invalidate(); return }
-            guard plan.deviceID == deviceID, plan.interface.matchesSession(interface) else {
+            guard !Task.isCancelled, operations.isCurrent(ticket), isMonitoring else { plan.invalidate(); return nil }
+            guard plan.deviceID == deviceID, plan.interface.matchesSession(interface), plan.after == hertz else {
                 plan.invalidate(); throw MouseQueryError.deviceChanged
             }
             pendingPollingChanges[deviceID] = plan
@@ -695,10 +715,12 @@ public final class DeviceManager: ObservableObject {
             pollingReadingInterfaces[deviceID] = interface
             rememberSuccessfulReadings(for: device, fields: ["polling"])
             record("\(device.product) 回报率变更已检查，等待明确确认；尚未写入。")
+            return plan
         } catch {
-            guard !Task.isCancelled, operations.isCurrent(ticket) else { return }
+            guard !Task.isCancelled, operations.isCurrent(ticket) else { return nil }
             pollingWriteErrors[deviceID] = error.localizedDescription
             record("回报率检查失败：\(error.localizedDescription)", isError: true, presentError: false)
+            return nil
         }
     }
 
@@ -846,10 +868,14 @@ public final class DeviceManager: ObservableObject {
     }
 
     public func prepareBrightnessChange(for deviceID: String, percent: Int) async {
+        _ = await makeBrightnessPlan(for: deviceID, percent: percent)
+    }
+
+    func makeBrightnessPlan(for deviceID: String, percent: Int) async -> KeyboardBrightnessPlan? {
         guard isMonitoring, !isSuspended, !Task.isCancelled, !isDeviceBusy(deviceID),
               let device = devices.first(where: { $0.id == deviceID }),
               let interface = ReclusaLightingAdapter.controlInterface(in: device),
-              let ticket = operations.begin(.brightnessPrepare, for: deviceID) else { return }
+              let ticket = operations.begin(.brightnessPrepare, for: deviceID) else { return nil }
         defer { finishOperation(ticket) }
         syncOperationActivity()
         brightnessWriteErrors.removeValue(forKey: deviceID)
@@ -860,7 +886,7 @@ public final class DeviceManager: ObservableObject {
         hasRequestedQueries = true
         do {
             let plan = try await brightnessController.prepare(device, percent: percent)
-            guard !Task.isCancelled, operations.isCurrent(ticket), isMonitoring else { plan.invalidate(); return }
+            guard !Task.isCancelled, operations.isCurrent(ticket), isMonitoring else { plan.invalidate(); return nil }
             guard plan.deviceID == deviceID, plan.interface.matchesSession(interface),
                   plan.before.hasValue, plan.before.deviceID == deviceID, plan.before.interfaceID == interface.id,
                   plan.afterPercent == percent else {
@@ -871,10 +897,12 @@ public final class DeviceManager: ObservableObject {
             brightnessReadingInterfaces[deviceID] = interface
             rememberSuccessfulReadings(for: device, fields: ["brightness"])
             record("\(device.product) 亮度变更已检查，等待明确确认；尚未写入。")
+            return plan
         } catch {
-            guard !Task.isCancelled, operations.isCurrent(ticket) else { return }
+            guard !Task.isCancelled, operations.isCurrent(ticket) else { return nil }
             brightnessWriteErrors[deviceID] = error.localizedDescription
             record("亮度检查失败：\(error.localizedDescription)", isError: true, presentError: false)
+            return nil
         }
     }
 
@@ -946,6 +974,18 @@ public final class DeviceManager: ObservableObject {
     public func reportError(_ message: String) { record(message, isError: true) }
 
     private func invalidateDisconnectedReads() {
+        // The same control interface can survive a changed sibling or USB layout.
+        // Revoke any plan before an asynchronous preflight can consume its permit.
+        for device in devices where operations.connection(for: device) == nil {
+            let id = device.id
+            activeDPIPlans[id]?.invalidate()
+            activePollingPlans[id]?.invalidate()
+            activeBrightnessPlans[id]?.invalidate()
+            if pendingDPIChanges[id] != nil { cancelDPIChange(for: id) }
+            if pendingPollingChanges[id] != nil { cancelPollingChange(for: id) }
+            if pendingBrightnessChanges[id] != nil { cancelBrightnessChange(for: id) }
+            if liveBrightnessControllers[id] != nil { cancelLiveBrightness(for: id) }
+        }
         let changed = operations.reconcile(isSuspended ? [] : devices)
         for id in changed { cancelLiveBrightness(for: id) }
         liveBrightnessControllers = liveBrightnessControllers.filter { !changed.contains($0.key) || $0.value.controller.hasWork }

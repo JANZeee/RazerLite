@@ -54,7 +54,8 @@ struct CapabilityValidationView: View {
                     }
                 }
                 try await validateBatteryDashboard(in: directory)
-                try Data("Capability content and the two-device battery dashboard rendered with synthetic services only. Connection-check JSON is included. Native scrolling, disclosure, toolbar, menu and export interactions require separate verification.\n".utf8)
+                try await validateProfiles(in: directory)
+                try Data("Capabilities, battery dashboard, profile library, previews and confirmation rendered with synthetic services only. Connection-check JSON is included. Native scrolling, disclosure, toolbar, menu and export interactions require separate verification.\n".utf8)
                     .write(to: directory.appendingPathComponent("success.txt"))
             } catch {
                 try? Data(error.localizedDescription.utf8).write(to: directory.appendingPathComponent("error.txt"))
@@ -62,6 +63,86 @@ struct CapabilityValidationView: View {
             session.manager.stop()
             NSApp.terminate(nil)
         }
+    }
+
+    @MainActor private func validateProfiles(in directory: URL) async throws {
+        await session.load(.desktop)
+        let manager = session.manager, profiles = session.profiles
+        let suite = "RazerLite.profile-validation.\(UUID())"
+        guard let defaults = UserDefaults(suiteName: suite),
+              let keyboard = manager.physicalDevices.first(where: { $0.kind == .keyboard }),
+              let mouse = manager.physicalDevices.first(where: { $0.kind == .mouse }),
+              let keyboardTarget = manager.profileDestination(for: keyboard),
+              let mouseTarget = manager.profileDestination(for: mouse) else { throw CocoaError(.coderInvalidValue) }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let workspace = AppWorkspace(preferences: AppPreferences(defaults: defaults))
+        let before = await session.operationLog
+        let night = try profiles.create(name: "夜间", target: .reclusaMini65USB, brightnessPercent: 25, pollingHertz: 500)
+        let game = try profiles.create(name: "游戏", target: .viperV4ProDPI, x: 1600, y: 1600, pollingHertz: 1000)
+        try workspace.loadProfile(night, at: keyboardTarget, manager: manager, profiles: profiles)
+        guard workspace.navigationRequest?.page == .profiles, let nightPreview = workspace.navigationRequest?.preview,
+              nightPreview.destination == keyboardTarget else { throw CocoaError(.coderInvalidValue) }
+        let gamePreview = try profiles.preview(game, at: mouseTarget, manager: manager)
+        let incoming = try profiles.exportData(for: [night,
+            DeviceProfile(id: game.id, name: "设计", target: .viperV4ProDPI, x: 1200, y: 900),
+            DeviceProfile(name: "阅读", target: .reclusaMini65USB, brightnessPercent: 40)])
+        let checked = try profiles.inspectImport(incoming)
+        guard checked.items.map(\.action) == [.skip, .copy, .add] else { throw CocoaError(.coderInvalidValue) }
+        for (name, scheme) in [("light", ColorScheme.light), ("dark", .dark)] {
+            func shot(_ content: some View, _ slug: String) throws {
+                let view = VStack(alignment: .leading, spacing: 0) {
+                    Label("模拟数据", systemImage: "testtube.2").font(.caption).foregroundStyle(.orange)
+                        .padding(.leading, 28).padding(.top, 14)
+                    content
+                }.background(RazerTheme(scheme: scheme).canvas).tint(RazerTheme(scheme: scheme).accent)
+                    .environment(\.colorScheme, scheme)
+                try renderNative(view, scheme: scheme, at: directory.appendingPathComponent("profile-\(slug)-\(name).png"))
+            }
+            try shot(LocalProfileLibraryView(profiles: profiles, manager: manager, workspace: workspace)
+                .frame(width: 700, height: 520), "library")
+            try shot(LocalProfileEditor(profile: night) { _ in }, "editor")
+            try shot(LocalProfileImportSheet(profiles: profiles, preview: checked) { _ in }, "import")
+            for item in [nightPreview, gamePreview] {
+                let device = item.destination.device
+                let state = DeviceDetailState()
+                state.page = .profiles
+                state.preview = item
+                try shot(DevicePageContent(device: device, logs: [], state: state, telemetry: manager.mouseReadouts[device.id],
+                        dpiManager: manager, profiles: profiles).padding(28).frame(width: 700),
+                         device.kind == .keyboard ? "keyboard" : "mouse")
+            }
+        }
+        guard await session.operationLog == before else { throw CocoaError(.coderInvalidValue) }
+        let review = try await nightPreview.prepare(.brightness(25), in: manager, profiles: profiles)
+        defer { review.cancel(in: manager) }
+        guard case .brightness(let plan) = review.change else { throw CocoaError(.coderInvalidValue) }
+        let confirmation = BrightnessConfirmationView(plan: plan, suffix: "", isSimulation: true,
+            onCancel: {}, onConfirm: {}).background(Color(nsColor: .windowBackgroundColor)).environment(\.colorScheme, .dark)
+        try renderNative(confirmation, scheme: .dark, at: directory.appendingPathComponent("profile-confirm-dark.png"))
+        review.cancel(in: manager)
+        // Reproduce a menu click on a fresh session, where accidentally mounting
+        // the default overview would immediately trigger a power query.
+        session.disconnect()
+        session.reconnect()
+        guard let fresh = manager.physicalDevices.first(where: { $0.kind == .keyboard }),
+              let destination = manager.profileDestination(for: fresh), destination != keyboardTarget,
+              manager.batterySummary(for: fresh) == nil else { throw CocoaError(.coderInvalidValue) }
+        let idle = await session.operationLog
+        try workspace.loadProfile(night, at: destination, manager: manager, profiles: profiles)
+        let route = DeviceDetailView(device: fresh, manager: manager, profiles: profiles, workspace: workspace)
+        let host = NSHostingView(rootView: route.frame(width: 730, height: 600))
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = host
+        defer { window.contentView = nil }
+        host.layoutSubtreeIfNeeded()
+        for _ in 0..<50 where workspace.navigationRequest != nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(200))
+        guard workspace.navigationRequest == nil, await session.operationLog == idle,
+              manager.batterySummary(for: fresh) == nil else { throw CocoaError(.coderInvalidValue) }
     }
 
     @MainActor private func validateBatteryDashboard(in directory: URL) async throws {

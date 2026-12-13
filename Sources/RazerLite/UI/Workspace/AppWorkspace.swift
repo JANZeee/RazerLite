@@ -6,7 +6,7 @@ struct DeviceNavigationRequest: Identifiable {
     let id = UUID()
     let deviceID: String
     let page: DevicePage
-    var profileLoad: DPIProfileLoadRequest? = nil
+    var preview: DeviceProfilePreview? = nil
 }
 
 /// Only the top-level ordinary page is restored. Registry IDs and detail
@@ -33,12 +33,12 @@ final class AppWorkspace: ObservableObject {
         navigationRequest = DeviceNavigationRequest(deviceID: device.id, page: page)
     }
 
-    /// Called only after the local profile selection succeeds. A new request
-    /// makes choosing the same preset again an explicit draft replacement.
-    func loadProfile(_ profile: MouseDPIProfile, for device: DeviceInfo) {
+    func loadProfile(_ profile: DeviceProfile, at destination: ProfileDestination,
+                     manager: DeviceManager, profiles: ProfileService) throws {
+        let preview = try profiles.preview(profile, at: destination, manager: manager)
+        let device = destination.device
+        navigationRequest = DeviceNavigationRequest(deviceID: device.id, page: .profiles, preview: preview)
         section = .devices
         selectedDeviceID = device.id
-        navigationRequest = DeviceNavigationRequest(deviceID: device.id, page: .controls,
-            profileLoad: DPIProfileLoadRequest(profile: profile))
     }
 }

@@ -132,7 +132,7 @@ public enum AdapterCatalog {
         ("polling", "回报率配置读取"), ("pollingWrite", "回报率设置"), ("brightness", "键盘亮度读取"), ("brightnessWrite", "键盘亮度设置"), ("rgb", "RGB 颜色 / 灯效"),
         ("battery", "电池电量"), ("charging", "充电状态"),
         ("hardwareMapping", "硬件按键映射 / Fn"), ("systemMapping", "系统重映射 / 宏"),
-        ("localProfiles", "本地 DPI 档案"), ("onboardProfiles", "板载配置 / 自动恢复")
+        ("localProfiles", "本地档案"), ("onboardProfiles", "板载配置 / 自动恢复")
     ]
 
     public static func assess(_ device: DeviceInfo, battery: BatteryReading? = nil, telemetry: MouseTelemetry? = nil,
@@ -184,14 +184,18 @@ public enum AdapterCatalog {
                     records: ["docs/SYSTEM_BATTERY.md"], samples: evidence.samples)
             }
             let implemented = evidence.implementation == .implemented
-            let available = implemented && (id == "discovery" || id == "localProfiles" || matched)
+            let available = implemented && (id == "localProfiles"
+                ? ProfileDeviceTarget(device: device)?.canPreview(on: device) == true
+                : id == "discovery" || matched)
             var session: CapabilitySession
             if id == "discovery" {
                 session = .init(.succeeded, source: "macOS HID 属性", detail: "系统已发布 \(device.interfaces.count) 个 HID 接口；未执行私有查询。")
             } else if !implemented {
                 session = .init(.unavailable, detail: evidence.scope)
             } else if id == "localProfiles" {
-                session = .init(.localOnly, source: "本地 JSON", detail: "选择只填入编辑器；应用设备设置仍需明确确认。")
+                session = .init(.localOnly, source: "本地 JSON", detail: available
+                    ? "选择只显示预览。应用时需要逐项确认。"
+                    : "可离线管理。当前 USB 版本或接口布局未匹配，无法载入预设。")
             } else if activity.isSuspended {
                 session = .init(.suspended, detail: "睡眠后清理读数；唤醒后需要重新手动读取。")
             } else if !matched {

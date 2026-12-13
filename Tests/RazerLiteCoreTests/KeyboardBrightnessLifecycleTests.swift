@@ -97,6 +97,70 @@ private actor HeldBrightnessController: KeyboardBrightnessControlling {
 }
 
 @MainActor struct KeyboardBrightnessLifecycleTests {
+    #if DEBUG
+    @Test func changingSiblingWhileProfileWriteIsWaitingRevokesPermitBeforeSubmission() async throws {
+        let session = try OfflineScenarioSession()
+        await session.load(.keyboardLighting)
+        let keyboard = try #require(session.manager.devices.first)
+        let discovery = BatchTestDiscovery(keyboard.interfaces)
+        let controller = HeldBrightnessController()
+        let manager = DeviceManager(discovery: discovery, brightnessController: controller)
+        manager.start()
+        defer { manager.stop() }
+        let destination = try #require(manager.profileDestination(for: keyboard))
+        let preset = try session.profiles.create(name: "夜间", target: .reclusaMini65USB, brightnessPercent: 25)
+        let preview = try session.profiles.preview(preset, at: destination, manager: manager)
+        let review = try await preview.prepare(.brightness(25), in: manager, profiles: session.profiles)
+        guard case .brightness(let plan) = review.change else { Issue.record("未取得亮度变更"); return }
+        #expect(manager.profileReadings(at: destination)?.brightnessPercent == 100)
+        let write = Task { try await review.confirm(in: manager, profiles: session.profiles) }
+        await controller.waitForApply()
+        #expect(plan.permit.isUsable)
+        discovery.interfaces.removeFirst()
+        discovery.refresh()
+        discovery.interfaces = keyboard.interfaces
+        discovery.refresh()
+        #expect(manager.isDeviceBusy(keyboard.id) && !plan.permit.isUsable)
+        await controller.finish()
+        try await write.value
+        #expect(!manager.isDeviceBusy(keyboard.id))
+        #expect(manager.brightnessWriteResults[keyboard.id] == nil)
+        let next = try #require(manager.profileDestination(for: keyboard))
+        #expect(next != destination && manager.profileReadings(at: next)?.canSave == false)
+    }
+
+    @Test func profileNeedsFreshSettingsAfterTemporarySiblingDisappearance() async throws {
+        let session = try OfflineScenarioSession()
+        await session.load(.keyboardLighting)
+        let keyboard = try #require(session.manager.devices.first)
+        let discovery = BatchTestDiscovery(keyboard.interfaces)
+        let brightness = HeldBrightnessReader()
+        let manager = DeviceManager(discovery: discovery, brightnessReader: brightness)
+        manager.start()
+        defer { manager.stop() }
+        let original = try #require(manager.profileDestination(for: keyboard))
+        let read = Task { await manager.readKeyboardBrightness(for: keyboard.id) }
+        await brightness.waitForRead()
+        await brightness.finish()
+        await read.value
+        #expect(manager.profileReadings(at: original)?.canSave == true)
+        discovery.refresh()
+        #expect(manager.profileDestination(for: keyboard) == original)
+        discovery.interfaces.removeFirst()
+        discovery.refresh()
+        discovery.interfaces = keyboard.interfaces
+        discovery.refresh()
+        let next = try #require(manager.profileDestination(for: keyboard))
+        #expect(next != original)
+        #expect(manager.profileReadings(at: next)?.canSave == false)
+        let refresh = Task { await manager.readKeyboardBrightness(for: keyboard.id) }
+        await brightness.waitForRead()
+        await brightness.finish()
+        await refresh.value
+        #expect(manager.profileReadings(at: next)?.canSave == true)
+    }
+    #endif
+
     @Test func huntsmanDropsStaleValueEvenWhenOnlyASiblingIsReplaced() async throws {
         let fixture = HuntsmanBrightnessFixtures()
         let discovery = BrightnessLifecycleDiscovery()

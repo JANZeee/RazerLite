@@ -36,10 +36,10 @@ struct DPIEditorView: View {
                     Spacer()
                     SmallBadge(title: badge, color: verified ? RazerTheme(scheme: scheme).accent : .secondary)
                 }
-                if let selectedProfile {
+                if let selectedProfile, let x = selectedProfile.x, let y = selectedProfile.y {
                     HStack(spacing: 8) {
                         Image(systemName: "rectangle.stack.fill").font(.system(size: 11)).foregroundStyle(RazerTheme(scheme: scheme).accent)
-                        Text("本地档案「\(selectedProfile.name)」· \(matchesProfile(selectedProfile) ? "编辑器目标一致" : "目标已修改") · X \(selectedProfile.x) / Y \(selectedProfile.y) DPI")
+                        Text("本地档案「\(selectedProfile.name)」· \(matchesProfile(selectedProfile) ? "编辑器目标一致" : "目标已修改") · X \(x) / Y \(y) DPI")
                             .font(.system(size: 10)).foregroundStyle(.secondary)
                         Spacer(minLength: 0)
                         Button("重新载入") { load(selectedProfile) }.font(.system(size: 10)).disabled(busy)
@@ -77,7 +77,7 @@ struct DPIEditorView: View {
                         }.disabled(busy)
                     }.font(.system(size: 11))
                 } else if latest == nil && !busy {
-                    Text("请先点击上方「读取状态」获取当前档位。").font(.system(size: 11)).foregroundStyle(.secondary)
+                    Text("点击上方「刷新 DPI」获取当前档位。").font(.system(size: 11)).foregroundStyle(.secondary)
                 } else if let message = editor.draft.input.validationMessage(preserving: current) {
                     Text(message).font(.system(size: 11)).foregroundStyle(.orange)
                 }

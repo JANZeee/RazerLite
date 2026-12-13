@@ -127,7 +127,7 @@ public enum AdapterManifestCatalog {
             feature("pollingWrite", .simulationTested, "00E6 USB 专用命令与模拟协议通过；设置尚未真机验证，RF 重配可能短暂影响连接。", ["docs/PHASE0111_POLLING_CONTROL.md"], samples: ["Tests/RazerLiteCoreTests/PollingRateControlTests.swift"]),
             feature("polling", .hardwareValidated, "历史本机回报率配置读回，不是实际输入频率。", ["docs/PHASE06_PROTOCOL_REVIEW.md"], samples: ["Tests/RazerLiteCoreTests/PollingRateReadServiceTests.swift"]),
             feature("charging", .hardwareValidated, "本机 00E6 USB 查询曾返回未充电；充电中、状态切换和断连重连未验收，不证明电缆连接或持续在线。", ["docs/PHASE07_CHARGING_READ.md", "docs/PHASE0113_READ_VALIDATION.md"], samples: ["Tests/RazerLiteCoreTests/ChargingReadServiceTests.swift"]),
-            feature("localProfiles", .softwareTested, "本地 DPI 档案；选择不修改设备。", ["docs/PHASE091_LOCAL_LIBRARY.md"])
+            feature("localProfiles", .softwareTested, "本地保存当前档 X/Y 和回报率。可单独预览，每项写入前确认。", ["docs/PHASE019_PROFILES.md"])
         ])
 
     public static let keyboard = DeviceAdapterManifest(
@@ -159,6 +159,7 @@ public enum AdapterManifestCatalog {
             .init(url: URL(string: "https://apps.razer.com/synapse/products/756/mw/6737.90f8e2e80827f3801f8e.js")!,
                   revision: "sha256:a8486d90275407cfc1c9e7b21b2017cc74a5720a5c7b6aa330c51bb3cd8d46db", scope: "连接工厂和 profile 1 亮度目标；不执行模式切换或板载同步")
         ], features: [
+            feature("localProfiles", .softwareTested, "本地保存亮度和回报率。可单独预览，每项写入前确认。", ["docs/PHASE019_PROFILES.md"]),
             feature("brightness", .hardwareValidated, "本机 02F5 在 2026-11-10T14:01:59Z 返回 region 5 / profile 1 / raw 255；只代表读取时的配置。", ["docs/KEYBOARD_LIGHTING.md"], samples: ["Tests/RazerLiteCoreTests/ReclusaBrightnessTests.swift"]),
             feature("brightnessWrite", .hardwareValidated, "本机 100%→50% 读回 raw127；用户确认实际灯光变化。实时滑块另经模拟测试，0%及断电保存待验收。", ["docs/KEYBOARD_LIGHTING.md", "docs/PHASE013_KEYBOARD_BASICS.md"], samples: ["Tests/RazerLiteCoreTests/LiveBrightnessTests.swift", "Tests/RazerLiteCoreTests/ManagerLiveBrightnessTests.swift"]),
             feature("battery", .hardwareValidated, "2026-11-10T14:53:52Z 本机02F5查询返回15%；只证明当时设备读数，不证明电量精度或其他固件。", ["docs/PHASE013_KEYBOARD_BASICS.md"], samples: ["Tests/RazerLiteCoreTests/ReclusaPowerTests.swift"]),

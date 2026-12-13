@@ -27,6 +27,9 @@ struct ObservedModelCatalogTests {
         #expect(assessment.interfaceMatched && ReclusaBrightnessReadService.canRead(device))
         #expect(assessment.sourceURL == AdapterManifestCatalog.reclusaLighting.sources.first?.url)
         #expect(assessment.capabilities.filter(\.routeAvailable).map(\.id) == ["discovery", "polling", "pollingWrite", "brightness", "brightnessWrite", "battery", "charging"])
+        // No layout or revision supplied. Offline management is available, loading to this device isn't.
+        #expect(assessment.capability("localProfiles")?.session.state == .localOnly)
+        #expect(assessment.capability("localProfiles")?.routeAvailable == false)
         for id in ["rgb", "dpiWrite"] {
             #expect(assessment.capability(id)?.implementation == .notImplemented)
         }
