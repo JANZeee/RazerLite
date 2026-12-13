@@ -143,8 +143,11 @@ public enum AdapterCatalog {
         let manifest = AdapterManifestCatalog.manifest(for: device)
         let backends = DeviceReadRegistry.backends(for: device)
         let lightingInterface = ReclusaLightingAdapter.controlInterface(in: device)
-        let matched = manifest.map { $0.id == AdapterManifestCatalog.reclusaLighting.id
-            ? lightingInterface != nil : backends.map(\.rawValue).contains($0.id) } ?? false
+        let matched = manifest.map { adapter in
+            if adapter.usesSystemBattery { return backends.contains(.macOSBluetoothBattery) }
+            if adapter.id == AdapterManifestCatalog.reclusaLighting.id { return lightingInterface != nil }
+            return backends.map(\.rawValue).contains(adapter.id)
+        } ?? false
         let keyboardBrightness = keyboardBrightness.flatMap {
             $0.deviceID == device.id && $0.interfaceID != nil && $0.interfaceID == lightingInterface?.id ? $0 : nil
         }

@@ -110,6 +110,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var wakeObserver: NSObjectProtocol?
     private var activeObserver: NSObjectProtocol?
     private var appearanceSubscription: AnyCancellable?
+    private var discoverySubscription: AnyCancellable?
     private var preferences: AppPreferences?
     private weak var batteryRefresh: BatteryRefreshController?
     private weak var batteryAlerts: LowBatteryAlertController?
@@ -118,6 +119,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard self.preferences == nil else { return }
         self.preferences = preferences
         self.batteryRefresh = batteryRefresh; self.batteryAlerts = batteryAlerts
+        discoverySubscription = preferences.$showOtherKeyboardsAndMice.removeDuplicates().sink { [weak self] enabled in
+            self?.manager?.showOtherKeyboardsAndMice(enabled)
+        }
         appearanceSubscription = preferences.$appearance.removeDuplicates().sink { appearance in
             NSApp.appearance = switch appearance {
             case .system: nil
@@ -158,6 +162,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NotificationCenter.default.removeObserver(self)
         if let activeObserver { NotificationCenter.default.removeObserver(activeObserver) }
         appearanceSubscription?.cancel()
+        discoverySubscription?.cancel()
         batteryRefresh?.stop()
         batteryAlerts?.stop()
         manager?.stop()

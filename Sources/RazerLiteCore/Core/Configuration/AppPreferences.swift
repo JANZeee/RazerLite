@@ -31,6 +31,9 @@ public final class AppPreferences: ObservableObject {
     @Published public var section: WorkspaceSection {
         didSet { defaults.set(section.rawValue, forKey: "ui.section") }
     }
+    @Published public var showOtherKeyboardsAndMice: Bool {
+        didSet { defaults.set(showOtherKeyboardsAndMice, forKey: "discovery.otherInputs") }
+    }
     @Published public var automaticBatteryRefresh: Bool {
         didSet { defaults.set(automaticBatteryRefresh, forKey: "battery.automaticRefresh") }
     }
@@ -52,6 +55,7 @@ public final class AppPreferences: ObservableObject {
         appearance = defaults.string(forKey: "ui.appearance").flatMap(AppAppearance.init(rawValue:)) ?? .system
         closeBehavior = defaults.string(forKey: "ui.closeBehavior").flatMap(WindowCloseBehavior.init(rawValue:)) ?? .menuBar
         section = defaults.string(forKey: "ui.section").flatMap(WorkspaceSection.init(rawValue:)) ?? .devices
+        showOtherKeyboardsAndMice = (defaults.object(forKey: "discovery.otherInputs") as? Bool) ?? false
         automaticBatteryRefresh = (defaults.object(forKey: "battery.automaticRefresh") as? Bool) ?? false
         batteryRefreshInterval = BatteryRefreshInterval(rawValue: defaults.integer(forKey: "battery.interval")) ?? .fiveMinutes
         lowBatteryAlerts = (defaults.object(forKey: "battery.alerts") as? Bool) ?? false

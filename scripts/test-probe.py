@@ -12,9 +12,16 @@ def run(*arguments):
     return subprocess.run([str(probe.resolve()), *arguments], capture_output=True, text=True, timeout=10)
 
 
+def is_razer(item):
+    return item.get("vendorID") == 0x1532 or (
+        item.get("vendorID") == 0x068E and item.get("transport", "").startswith("Bluetooth"))
+
+
 help_result = run("--help")
 assert help_result.returncode == 0 and "--read-battery" in help_result.stdout and "--read-keyboard-brightness" in help_result.stdout, "Rebuild the probe first"
 cases = [
+    (["--include-inputs", "--all"], "不能组合", False),
+    (["--include-inputs", "--read-system-battery", "--device-id", "razerlite-test-nonexistent-device"], "未找到唯一", True),
     (["--read-keyboard-brightness", "--read-mouse"], "一次选择一个读取后端", False),
     (["--read-keyboard-brightness", "--watch", "1"], "读取选项与 --watch 不能组合", False),
     (["--read-keyboard-brightness", "--device-id", "razerlite-test-nonexistent-device"], "未找到唯一", True),
@@ -35,5 +42,18 @@ result = run()
 assert result.returncode == 0, result.stderr
 snapshot = json.loads(result.stdout)
 assert snapshot["mode"] == "discovery-only; no feature queries requested"
+assert all(is_razer(item) for device in snapshot["devices"] for item in device["interfaces"])
 assert not snapshot.get("batteryReadouts") and not snapshot.get("mouseReadouts") and not snapshot.get("keyboardBrightnessReadouts")
 print("PASS help and default passive discovery")
+
+expanded = run("--include-inputs")
+assert expanded.returncode == 0, expanded.stderr
+devices = json.loads(expanded.stdout)
+assert devices["mode"] == "discovery-only; no feature queries requested"
+for device in devices["devices"]:
+    interfaces = device["interfaces"]
+    if any(not is_razer(item) for item in interfaces):
+        routes = devices["adapterAssessments"][device["id"]]["capabilities"]
+        assert {c["id"] for c in routes if c["routeAvailable"]} <= {"discovery", "battery"}
+        assert all(not item.get("isBuiltIn") and not item["isVirtual"] for item in interfaces)
+print("PASS expanded passive discovery")

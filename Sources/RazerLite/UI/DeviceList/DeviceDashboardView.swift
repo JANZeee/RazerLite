@@ -82,7 +82,8 @@ private struct DeviceCard: View {
                         .accessibilityValue(battery.value ?? battery.state.title)
                         .help(battery.value == nil ? battery.detail : readingHint(battery))
                     } else {
-                        Text("仅设备信息").font(.system(size: 11)).foregroundStyle(.secondary)
+                        Text(device.hasHuntsmanShortcuts ? "键盘快捷键" : "仅设备信息")
+                            .font(.system(size: 11)).foregroundStyle(.secondary)
                     }
                 }.frame(height: 24)
                 Button { open(.overview) } label: {
@@ -129,8 +130,8 @@ private struct DeviceCard: View {
                         Button(title) { open(.controls) }
                             .buttonStyle(.borderedProminent)
                             .accessibilityLabel("\(name) · \(title)")
-                    } else if device.hasSynapseWebFallback {
-                        SynapseWebLink()
+                    } else if device.hasHuntsmanShortcuts {
+                        Button("灯光快捷键") { open(.overview) }
                     } else {
                         Button("查看总览") { open(.overview) }
                     }
@@ -146,8 +147,7 @@ private struct DeviceCard: View {
 }
 
 extension DeviceInfo {
-    /// A web link only for the locally identified model listed by Razer. No HID access is granted.
-    var hasSynapseWebFallback: Bool { ObservedModelCatalog.lookup(self)?.productID == 0x02D8 }
+    var hasHuntsmanShortcuts: Bool { ObservedModelCatalog.lookup(self)?.productID == 0x02D8 }
 }
 
 struct SynapseWebLink: View {

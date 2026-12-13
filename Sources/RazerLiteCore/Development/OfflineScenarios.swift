@@ -5,7 +5,7 @@ import Foundation
 /// Development fixtures only. Every dependency is explicitly replaced; no live fallback.
 public enum OfflineScenario: String, CaseIterable, Identifiable, Sendable {
     case empty, mouse, keyboard, observedKeyboard, keyboardLighting, bluetooth, unknown, desktop, twinMice, unread, reading
-    case partial, timeout, permissionDenied, receiverOnly, retryFailed
+    case partial, timeout, permissionDenied, receiverOnly, retryFailed, mixedBrands
     public var id: String { rawValue }
     public var title: String {
         switch self {
@@ -15,6 +15,7 @@ public enum OfflineScenario: String, CaseIterable, Identifiable, Sendable {
         case .observedKeyboard: "Reclusa · 尚未读取"
         case .keyboardLighting: "Reclusa · 灯光亮度"
         case .desktop: "多设备 · 键盘与鼠标"
+        case .mixedBrands: "跨品牌 · 键盘与蓝牙鼠标"
         case .bluetooth: "蓝牙 · 系统缓存"
         case .unknown: "未知型号 · 长名称"
         case .twinMice: "两台同型号鼠标"
@@ -163,9 +164,9 @@ public final class OfflineScenarioSession: ObservableObject {
     private static func interfaces(for scenario: OfflineScenario, revision: UInt64) -> [HIDInterface] {
         let base: UInt64 = 9_000_000 + revision * 100
         func interface(_ offset: UInt64, pid: Int, name: String, number: Int, page: Int, usage: Int,
-                       input: Int, feature: Int, bluetooth: Bool = false) -> HIDInterface {
-            HIDInterface(id: base + offset, vendorID: bluetooth ? 0x068E : 0x1532, productID: pid,
-                product: name, manufacturer: "模拟 Razer", transport: bluetooth ? "Bluetooth Low Energy" : "USB",
+                       input: Int, feature: Int, bluetooth: Bool = false, otherVendor: Int? = nil) -> HIDInterface {
+            HIDInterface(id: base + offset, vendorID: otherVendor ?? (bluetooth ? 0x068E : 0x1532), productID: pid,
+                product: name, manufacturer: otherVendor == nil ? "模拟 Razer" : "模拟厂商", transport: bluetooth ? "Bluetooth Low Energy" : "USB",
                 locationID: nil, versionNumber: nil, usbDeviceID: bluetooth ? nil : base + offset / 10,
                 usbInterfaceNumber: bluetooth ? nil : number, usbDeviceRelease: nil,
                 primaryUsagePage: page, primaryUsage: usage, usages: [HIDUsage(page: page, usage: usage)],
@@ -178,6 +179,11 @@ public final class OfflineScenarioSession: ObservableObject {
         switch scenario {
         case .empty: return []
         case .desktop: return interfaces(for: .keyboardLighting, revision: revision) + [mouse(30)]
+        case .mixedBrands:
+            return [
+                interface(10, pid: 0x02D8, name: "Razer Huntsman Signature Edition", number: 0, page: 1, usage: 6, input: 8, feature: 0),
+                interface(20, pid: 0x00E6, name: "无线鼠标", number: 0, page: 1, usage: 2, input: 8, feature: 0, bluetooth: true, otherVendor: 0x1234)
+            ]
         case .keyboard:
             return [interface(10, pid: 0x02D2, name: "Razer BlackWidow V4 Low-profile TKL HyperSpeed",
                               number: 2, page: 1, usage: 2, input: 8, feature: 90)]
@@ -447,7 +453,7 @@ private struct OfflineSystemReader: SystemBatteryReadingService {
     func read(_ device: DeviceInfo) async -> SystemBatteryReading {
         _ = await services.read(device, operation: "system-battery")
         return SystemBatteryReading(deviceID: device.id, interfaceIDs: device.interfaces.map(\.id).sorted(), acquiredAt: Date(),
-            percent: 0, source: .macOSBluetoothSnapshot, issue: nil)
+            percent: device.isRazer ? 0 : 64, source: .macOSBluetoothSnapshot, issue: nil)
     }
 }
 private struct OfflinePollingController: PollingRateControlling {

@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WebHID 描述符核对 · RazerLite</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="descriptor.js"></script>
+  <script defer src="page.js"></script>
+</head>
+<body>
+  <main>
+    <header><strong><span class="mark">R</span> RazerLite</strong><span>开发工具 · 本地只读</span></header>
+    <h1>WebHID 描述符核对</h1>
+    <p>仅查看浏览器提供的接口信息。不会打开设备、监听输入或收发报文。</p>
+    <section aria-label="设备筛选">
+      <div class="filters">
+        <label>厂商 VID<input id="vid" value="1532" autocomplete="off" spellcheck="false"></label>
+        <label>产品 PID<input id="pid" value="02D8" autocomplete="off" spellcheck="false"></label>
+        <button type="button" id="choose" disabled>选择设备…</button>
+      </div>
+      <p>默认匹配 Huntsman Signature Edition。更换设备时请填写四位十六进制 ID。</p>
+    </section>
+    <div id="status" role="status">正在检查浏览器支持情况…</div>
+    <noscript>请开启 JavaScript 后重试。</noscript>
+    <section id="result" hidden>
+      <div class="summary">
+        <h2>描述符快照</h2>
+        <button type="button" id="copy">复制脱敏摘要</button>
+      </div>
+      <textarea id="manual" aria-label="手动复制摘要" readonly hidden></textarea>
+      <div id="entries"></div>
+      <p>长度按可见字段计算，不含 Report ID。子集合仅显示局部位数。条目序号仅表示本次排列顺序。</p>
+    </section>
+    <footer>浏览器可能隐藏部分键盘与鼠标集合。描述符无法确认灯光、回报率等指令。浏览器可能记住授权，可在网站设置中撤销。</footer>
+  </main>
+</body>
+</html>

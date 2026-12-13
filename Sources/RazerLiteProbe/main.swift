@@ -7,11 +7,12 @@ struct RazerLiteProbe {
     static func main() {
         let args = Array(CommandLine.arguments.dropFirst())
         if args.contains("--help") {
-            print("razerlite-probe [--all] [--watch SECONDS] [READ_OPTION] [--device-id ID]\n默认仅枚举属性；READ_OPTION 一次只选一个：\n--read-battery 独立读取 Viper V4 Pro 电量，不查询 DPI、充电或修改设置。\n--read-mouse 显式发送 Viper V4 Pro 电量与 DPI 查询，无设置命令。\n--read-polling-rate 仅读取已适配 Viper / Reclusa USB 回报率配置，不设置频率，也不是实测输入频率。\n--read-charging 独立读取 Viper V4 Pro 充电标志，不修改设置。\n--read-system-battery 按需读取一台蓝牙 Razer 设备的 macOS 电量，不发送 Feature Report。\n--read-keyboard-battery 读取 1532:02D2 / 02F5 键盘电量；具体型号验证边界见适配清单。\n--read-keyboard-charging 独立试读同一键盘的充电标志，不切换模式或设置设备。\n--read-keyboard-brightness 试读 Reclusa Mini 65% 1532:02F5 USB 的灯区与配置槽 1 亮度；不改变灯光或配置槽。\n--watch 向 stderr 输出插拔事件，结束时 stdout 输出 JSON；不能与读取选项组合。")
+            print("razerlite-probe [--include-inputs | --all] [--watch SECONDS] [READ_OPTION] [--device-id ID]\n默认仅枚举雷蛇 HID 属性。--include-inputs 加入其他品牌外接键鼠，--all 显示所有 HID。\nREAD_OPTION 一次只选一个：\n--read-battery 独立读取 Viper V4 Pro 电量，不查询 DPI、充电或修改设置。\n--read-mouse 显式发送 Viper V4 Pro 电量与 DPI 查询，无设置命令。\n--read-polling-rate 仅读取已适配 Viper / Reclusa USB 回报率配置，不设置频率，也不是实测输入频率。\n--read-charging 独立读取 Viper V4 Pro 充电标志，不修改设置。\n--read-system-battery 按需读取一台匹配的蓝牙设备的 macOS 电量，不发送 Feature Report。\n--read-keyboard-battery 读取 1532:02D2 / 02F5 键盘电量；具体型号验证边界见适配清单。\n--read-keyboard-charging 独立试读同一键盘的充电标志，不切换模式或设置设备。\n--read-keyboard-brightness 试读 Reclusa Mini 65% 1532:02F5 USB 的灯区与配置槽 1 亮度；不改变灯光或配置槽。\n--watch 向 stderr 输出插拔事件，结束时 stdout 输出 JSON；不能与读取选项组合。")
             return
         }
         var duration = 0.0
         var all = false
+        var includeInputs = false
         var readMouse = false
         var readBattery = false
         var readSystemBattery = false
@@ -25,6 +26,7 @@ struct RazerLiteProbe {
         while index < args.count {
             switch args[index] {
             case "--all": all = true
+            case "--include-inputs": includeInputs = true
             case "--read-mouse": readMouse = true
             case "--read-battery": readBattery = true
             case "--read-system-battery": readSystemBattery = true
@@ -52,7 +54,8 @@ struct RazerLiteProbe {
         if selectedID != nil && readCount == 0 { fail("--device-id 仅用于读取选项。") }
         let started = ContinuousClock.now
         var records: [HIDInterface] = []
-        let discovery = HIDDiscovery(razerOnly: !all)
+        if all && includeInputs { fail("--include-inputs 与 --all 不能组合。") }
+        let discovery = HIDDiscovery(scope: all ? .all : includeInputs ? .includingExternalInputs : .razer)
         discovery.onChange = { interfaces, reason in
             records = interfaces
             if duration > 0 { stderr("\(Date().ISO8601Format()) \(reason)") }

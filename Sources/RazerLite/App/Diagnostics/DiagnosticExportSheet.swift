@@ -104,7 +104,7 @@ struct JSONExportSheet: View {
                       : simulation ? "导出模拟诊断" : "导出诊断", systemImage: "square.and.arrow.up")
                     .font(.system(size: 22, weight: .semibold))
                 Text(simulation ? "模拟数据，仅用于界面与流程检查，不代表硬件验证。"
-                     : kind == .profiles ? "导出全部本地预设，不包含设备会话或写入许可。" : "将当前设备状态与诊断信息保存为 JSON。")
+                     : kind == .profiles ? "导出全部本地预设，不包含设备会话或写入许可。" : "JSON 包含设备名称、接口和当前读数，分享前请检查个人信息。")
                     .font(.system(size: 12)).foregroundStyle(.secondary)
             }
 

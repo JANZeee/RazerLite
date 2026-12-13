@@ -14,11 +14,22 @@ struct CapabilityValidationView: View {
             let directory = URL(fileURLWithPath: arguments[index + 1], isDirectory: true)
             do {
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                for scenario in [OfflineScenario.unread, .keyboard, .bluetooth, .partial, .retryFailed, .timeout, .empty] {
+                for scenario in [OfflineScenario.unread, .keyboard, .bluetooth, .partial, .retryFailed, .timeout, .empty, .mixedBrands] {
                     await session.load(scenario)
                     try session.manager.snapshotData().write(to: directory.appendingPathComponent("\(scenario.rawValue).json"))
                     for (name, scheme) in [("light", ColorScheme.light), ("dark", .dark)] {
                         let theme = RazerTheme(scheme: scheme)
+                        if scenario == .mixedBrands {
+                            for device in session.manager.devices {
+                                let view = VStack(alignment: .leading, spacing: 14) {
+                                    Label("模拟数据", systemImage: "testtube.2").font(.caption).foregroundStyle(.orange)
+                                    DevicePageContent(device: device, logs: [], state: DeviceDetailState(),
+                                        dpiManager: session.manager, profiles: session.profiles)
+                                }.padding(28).frame(width: 704).background(theme.canvas).environment(\.colorScheme, scheme)
+                                try renderNative(view, scheme: scheme, at: directory.appendingPathComponent("mixed-\(device.kind.rawValue)-\(name).png"))
+                            }
+                            continue
+                        }
                         if let device = session.manager.devices.first, scenario != .timeout {
                             let assessment = session.manager.adapterAssessment(for: device)
                             let view = VStack(alignment: .leading, spacing: 18) {
@@ -38,6 +49,21 @@ struct CapabilityValidationView: View {
             session.manager.stop()
             NSApp.terminate(nil)
         }
+    }
+
+    // ImageRenderer draws a placeholder for AppKit-backed buttons and links.
+    // Capture only this isolated view hierarchy, never the desktop.
+    @MainActor private func renderNative<Content: View>(_ content: Content, scheme: ColorScheme, at url: URL) throws {
+        let host = NSHostingView(rootView: content)
+        host.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { throw CocoaError(.coderInvalidValue) }
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        guard let data = bitmap.representation(using: .png, properties: [:]) else { throw CocoaError(.coderInvalidValue) }
+        try data.write(to: url)
     }
 
     @MainActor private func render<Content: View>(_ content: Content, at url: URL) throws {

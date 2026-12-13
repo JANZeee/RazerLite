@@ -11,15 +11,17 @@ struct AppPreferencesTests {
         let preferences = AppPreferences(defaults: defaults)
         #expect(preferences.appearance == .system && preferences.closeBehavior == .menuBar)
         #expect(preferences.section == .devices)
+        #expect(!preferences.showOtherKeyboardsAndMice)
         #expect(defaults.persistentDomain(forName: domain)?.isEmpty != false)
         preferences.appearance = .dark
         preferences.closeBehavior = .quit
         preferences.section = .profiles
+        preferences.showOtherKeyboardsAndMice = true
         let restored = AppPreferences(defaults: defaults)
         #expect(restored.appearance == .dark && restored.closeBehavior == .quit)
-        #expect(restored.section == .profiles)
+        #expect(restored.section == .profiles && restored.showOtherKeyboardsAndMice)
         let saved = try #require(defaults.persistentDomain(forName: domain))
-        #expect(Set(saved.keys) == ["ui.appearance", "ui.closeBehavior", "ui.section"])
+        #expect(Set(saved.keys) == ["ui.appearance", "ui.closeBehavior", "ui.section", "discovery.otherInputs"])
     }
 
     @Test func invalidAndFuturePreferencesFallBackWithoutOverwritingStoredData() throws {

@@ -91,6 +91,19 @@ struct SystemBatteryTests {
         #expect(assessment.capabilities.first { $0.id == "dpiWrite" }?.implementation == .notImplemented)
     }
 
+    @Test func anotherBrandRequiresAnExactSnapshotEvenWhenItsNameAndPIDMatchRazer() async throws {
+        let item = BluetoothDiscoveryTests().interface(vendor: 0x004C)
+        let device = DeviceInfo.group([item])[0]
+        let resolver = FixtureBatteryResolver(target: .init(address: Self.address, registryPercent: nil))
+        let wrong = FixtureBatteryLoader(data: try Self.data(connected: [[item.product: Self.fields()]]))
+        let rejected = await SystemBatteryService(resolver: resolver, loader: wrong).read(device)
+        #expect(rejected.percent == nil && rejected.issue != nil)
+        let valid = FixtureBatteryLoader(data: try Self.data(connected: [["Renamed": Self.fields(vendor: "0x004C")]]))
+        let matched = await SystemBatteryService(resolver: resolver, loader: valid).read(device)
+        #expect(matched.percent == 73 && matched.source == .macOSBluetoothSnapshot && matched.matches(device))
+        #expect(await valid.calls == 1)
+    }
+
     @Test func missingAddressDoesNotLaunchProcessAndFailureNeverInventsBattery() async throws {
         let loader = FixtureBatteryLoader(data: Data())
         let service = SystemBatteryService(resolver: FixtureBatteryResolver(target: .init(address: nil, registryPercent: nil)), loader: loader)

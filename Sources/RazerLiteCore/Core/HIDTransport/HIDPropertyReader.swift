@@ -29,7 +29,8 @@ enum HIDPropertyReader {
                             maxInputReportSize: number(kIOHIDMaxInputReportSizeKey),
                             maxOutputReportSize: number(kIOHIDMaxOutputReportSizeKey),
                             maxFeatureReportSize: number(kIOHIDMaxFeatureReportSizeKey), registryClass: className,
-                            observedDrivers: drivers, isVirtual: virtual)
+                            observedDrivers: drivers, isVirtual: virtual,
+                            isBuiltIn: number(kIOHIDBuiltInKey).map { $0 != 0 })
     }
 
     static func registryID(_ service: io_registry_entry_t) -> UInt64? {

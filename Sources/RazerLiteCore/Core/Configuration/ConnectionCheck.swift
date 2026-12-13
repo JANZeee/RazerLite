@@ -22,7 +22,7 @@ public struct ConnectionCheckReport: Codable, Equatable, Sendable {
         let status: ConnectionCheckStatus = !isMonitoring || isSuspended || physical.isEmpty ? .attention : .passed
         let detail = isSuspended ? "发现已随系统睡眠暂停，唤醒后刷新系统属性；不会自动查询设备。"
             : !isMonitoring ? "发现服务未运行。请重新打开应用并检查服务日志。"
-            : physical.isEmpty ? "系统尚未发布物理 Razer HID。请检查 USB/接收器或系统蓝牙连接，再刷新；非 HID 外设可能不在此列表。"
+            : physical.isEmpty ? "未找到匹配的外设。请检查 USB、接收器或蓝牙连接，并在设置中核对发现范围。非 HID 外设不会列出。"
             : "系统已发布 \(physical.count) 台物理设备。接收器存在不能证明无线外设在线。"
         return .init(steps: [.init(id: "discovery", title: "系统设备发现", status: status, detail: detail),
                              .init(id: "privacy", title: "检查范围", status: .information,

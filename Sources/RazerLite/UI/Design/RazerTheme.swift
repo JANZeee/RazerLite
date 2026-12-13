@@ -86,7 +86,7 @@ extension DeviceInfo {
             return DevicePresentation(name: "Viper V4 Pro", subtitle: "HyperSpeed", icon: "computermouse", isKeyboard: false)
         }
         let displayName = modelReference?.name ?? product
-        return DevicePresentation(name: displayName.replacingOccurrences(of: "Razer ", with: ""),
+        return DevicePresentation(name: isRazer ? displayName.replacingOccurrences(of: "Razer ", with: "") : displayName,
                                   subtitle: "\(kind.title) · \(transport)", icon: kind.symbol, isKeyboard: kind == .keyboard)
     }
 }

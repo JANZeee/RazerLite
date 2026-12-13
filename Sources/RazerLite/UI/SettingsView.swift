@@ -39,6 +39,12 @@ struct SettingsView: View {
                     Picker("关闭主窗口后", selection: $preferences.closeBehavior) {
                         ForEach(WindowCloseBehavior.allCases) { Text($0.title).tag($0) }
                     }
+                    if !manager.isSimulation {
+                        Toggle(isOn: $preferences.showOtherKeyboardsAndMice) {
+                            Text("显示其他品牌的外接键鼠")
+                            Text("USB 查看设备信息，蓝牙可尝试读取系统电量。")
+                        }.disabled(manager.isSuspended)
+                    }
                 }
                 Section("电量") {
                     if manager.isSimulation || batteryRefresh.eligibleDeviceCount > 0 || preferences.automaticBatteryRefresh {

@@ -27,6 +27,8 @@ public struct HIDInterface: Codable, Equatable, Identifiable, Sendable {
     public let registryClass: String
     public let observedDrivers: [String]
     public let isVirtual: Bool
+    /// May be absent on external devices and in older diagnostic exports.
+    public internal(set) var isBuiltIn: Bool? = nil
 
     /// 068E is Razer's Bluetooth SIG identifier, not its USB VID.
     /// Keep the transport qualifier: USB 068E belongs to a different vendor.
@@ -36,7 +38,12 @@ public struct HIDInterface: Codable, Equatable, Identifiable, Sendable {
     public var groupID: String {
         // Only a shared USB ancestor proves that interfaces belong to one device.
         // Missing identities stay separate, including devices with zero serial/location.
-        if !isVirtual, let usbDeviceID { return "usb-\(usbDeviceID)" }
+        // Bluetooth peripherals can share their host adapter's USB ancestor.
+        // Keep unknown transports in a shared USB group so a conflicting
+        // identity still blocks private operations on its sibling interfaces.
+        if !isVirtual, let usbDeviceID, !Self.bluetoothTransports.contains(transport ?? "") {
+            return "usb-\(usbDeviceID)"
+        }
         return "hid-\(id)"
     }
 }

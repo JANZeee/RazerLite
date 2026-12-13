@@ -219,7 +219,7 @@ private struct DeviceEmptyState: View {
             .accessibilityHidden(true)
             Text("连接你的设备")
                 .font(.system(size: 26, weight: .semibold)).tracking(-0.6).padding(.top, 27)
-            Text("连接 Razer 外设后，将自动显示在这里。")
+            Text("自动发现雷蛇外设。其他品牌的外接键鼠可在设置中开启。")
                 .font(.system(size: 12)).foregroundStyle(.secondary).padding(.top, 10)
             Button(action: onCheck) { Label("检查连接", systemImage: "stethoscope") }
                 .buttonStyle(.bordered).controlSize(.large).padding(.top, 25)

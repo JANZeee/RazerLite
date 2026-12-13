@@ -8,7 +8,10 @@ struct AdapterAssessmentTests {
     }
 
     @Test func manifestsSeparateEvidenceImplementationAndExecutableRoutes() throws {
-        #expect(Set(AdapterManifestCatalog.all.map(\.id)).count == 4)
+        let ids = AdapterManifestCatalog.all.map(\.id)
+        #expect(Set(ids).count == ids.count)
+        #expect(Set(ids) == ["viperV4USB", "blackWidowLowProfileUSB", "reclusa-mini65-usb-lighting",
+                             "macOSBluetoothBattery", "external-input-macos-battery"])
         for manifest in AdapterManifestCatalog.all {
             #expect(Set(manifest.features.map(\.id)).count == manifest.features.count)
             #expect(!manifest.sources.isEmpty && !manifest.firmwareScope.isEmpty)

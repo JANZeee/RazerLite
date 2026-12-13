@@ -105,9 +105,12 @@ struct ObservedModelCatalogTests {
     @Test func inconsistentCompositeIdentityIsNotPromotedAndTwinKeyboardsRemainSeparate() {
         for other in [interface(2, pid: 0x02E3), interface(2, vendor: 0x1234),
                       interface(2, name: "Other"), interface(2, transport: "Bluetooth")] {
-            let device = DeviceInfo.group([interface(1), other])[0]
+            let device = DeviceInfo(id: "mixed", interfaces: [interface(1), other])
             #expect(ObservedModelCatalog.lookup(device) == nil)
         }
+        let separate = DeviceInfo.group([interface(1), interface(2, transport: "Bluetooth")])
+        #expect(Set(separate.map(\.id)) == ["usb-100", "hid-2"])
+        #expect(separate.filter { ObservedModelCatalog.lookup($0) != nil }.map(\.id) == ["usb-100"])
         let twins = DeviceInfo.group([interface(1), interface(2, usbID: 200)])
         #expect(twins.count == 2)
         #expect(twins.allSatisfy { $0.kind == .keyboard && DeviceReadRegistry.backends(for: $0).isEmpty })

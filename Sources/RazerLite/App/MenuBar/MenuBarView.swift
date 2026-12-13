@@ -30,7 +30,7 @@ struct MenuBarView: View {
             }
         }
         if manager.physicalDevices.isEmpty {
-            Text("未发现 Razer 设备")
+            Text("未发现匹配的外设")
             Button("检查连接…") {
                 workspace.section = .devices
                 workspace.requestsConnectionCheck = true

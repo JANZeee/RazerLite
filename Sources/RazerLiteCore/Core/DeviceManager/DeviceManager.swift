@@ -146,6 +146,10 @@ public final class DeviceManager: ObservableObject {
         record("发现服务就绪（\(String(format: "%.2f", discoveryReadyMilliseconds ?? 0)) ms）；枚举仅读取系统属性，设备状态按页面或操作按需读取，无常驻轮询。")
     }
 
+    public func showOtherKeyboardsAndMice(_ enabled: Bool) {
+        (discovery as? any ScopedHIDDiscovering)?.setScope(enabled ? .includingExternalInputs : .razer)
+    }
+
     public func refresh() { if !isSuspended { discovery.refresh() } }
     public func stop() {
         guard isMonitoring else { return }
@@ -392,7 +396,7 @@ public final class DeviceManager: ObservableObject {
         systemBatteryReadings.removeValue(forKey: deviceID)
         batteryReadingDevices.removeValue(forKey: deviceID)
         hasRequestedSystemMetadata = true
-        record("按需读取 \(device.product) 的 macOS 电量信息。")
+        record("按需读取 \(device.id) 的 macOS 电量信息。")
         let result = await performRead(ticket) { await self.systemBatteryReader.read(device) }
         guard !Task.isCancelled, operations.isCurrent(ticket) else { return }
         guard let current = devices.first(where: { $0.id == deviceID }), current == device, result.matches(current) else { return }
@@ -403,9 +407,9 @@ public final class DeviceManager: ObservableObject {
                 ?? result.failureKind.map { .init(field: "battery", message: $0.title, kind: $0) })
         rememberSuccessfulReadings(for: device, fields: ticket.operation.fields)
         if let issue = result.issue {
-            record("\(device.product) · \(issue)", isError: true, presentError: false)
+            record("\(device.id) · \(issue)", isError: true, presentError: false)
         } else {
-            record("\(device.product) 系统电量读取完成；来源：\(result.source?.title ?? "未知")。")
+            record("\(device.id) 系统电量读取完成；来源：\(result.source?.title ?? "未知")。")
         }
     }
 
@@ -1081,7 +1085,7 @@ public final class DeviceManager: ObservableObject {
         batteryReadingDevices.removeValue(forKey: deviceID)
         if origin == .automatic { hasRequestedAutomaticBattery = true }
         if target.backend == .macOSBluetoothBattery { hasRequestedSystemMetadata = true } else { hasRequestedQueries = true }
-        record("\(origin == .manual ? "手动" : "定时")读取 \(device.product) 的电量；不查询 DPI 或修改设置。")
+        record("\(origin == .manual ? "手动" : "定时")读取 \(device.id) 的电量；不查询 DPI 或修改设置。")
         let result: BatteryReading = await performRead(ticket) {
             switch target.backend {
             case .viperV4USB: return await self.batteryReader.read(device)
@@ -1114,7 +1118,7 @@ public final class DeviceManager: ObservableObject {
         batteryReadouts[deviceID] = reading
         rememberSuccessfulReadings(for: current, fields: ["battery"])
         batteryObservations.send(.init(target: target, deviceName: device.product, reading: reading, origin: origin, simulation: isSimulation))
-        if let issue = reading.issue { record("\(device.product) · 电量：\(issue.message)", isError: true, presentError: false) }
+        if let issue = reading.issue { record("\(device.id) · 电量：\(issue.message)", isError: true, presentError: false) }
         return reading
     }
 
@@ -1214,7 +1218,7 @@ public final class DeviceManager: ObservableObject {
         if logs.count > 200 { logs.removeFirst(logs.count - 200) }
         if isError {
             if presentError { lastError = message }
-            logger.error("\(message, privacy: .public)")
-        } else { logger.info("\(message, privacy: .public)") }
+            logger.error("\(message, privacy: .private)")
+        } else { logger.info("\(message, privacy: .private)") }
     }
 }

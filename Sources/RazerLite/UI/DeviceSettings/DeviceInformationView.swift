@@ -12,6 +12,7 @@ struct DeviceInformationView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     Text("关于这台设备").font(.system(size: 15, weight: .semibold))
                     field("产品名称", device.product)
+                    if let maker = device.interfaces.first?.manufacturer, !maker.isEmpty { field("制造商", maker) }
                     field("VID / PID", "\(hexID(device.vendorID)) / \(hexID(device.productID))")
                     field("连接方式", device.transport)
                     if let reference = device.modelReference {
@@ -45,7 +46,7 @@ struct DeviceInformationView: View {
                             field("接口指纹", manifest.fingerprint?.title ?? "系统蓝牙属性；所有接口须为蓝牙")
                             field("固件范围", manifest.firmwareScope)
                             ForEach(manifest.sources, id: \.url) { source in
-                                Link("查看固定协议来源 ↗", destination: source.url).font(.caption)
+                                Link(source.revision == nil ? "查看系统接口文档 ↗" : "查看固定协议来源 ↗", destination: source.url).font(.caption)
                                 Text(source.revision ?? "Apple 系统 API 文档，无提交版本").font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
                             }
                         } else if let url = assessment.sourceURL {

@@ -320,17 +320,18 @@ struct DevicePageContent: View {
                             detail: "拖动亮度条即可调整", badge: brightness?.hasValue == true ? brightness?.percent.map { "亮度 \($0)%" } ?? "已读取" : "未读取") {
                     state.page = .controls
                 }
+            } else if device.hasHuntsmanShortcuts {
+                HuntsmanLightingShortcuts()
             } else if DeviceReadRegistry.backends(for: device).isEmpty && !device.isVirtual {
                 SurfaceCard {
                     HStack {
                         VStack(alignment: .leading, spacing: 8) {
                             Text("仅设备信息").font(.system(size: 14, weight: .medium))
-                            Text(device.hasSynapseWebFallback ? "本机尚未适配灯光和回报率，可在支持 WebHID 的浏览器中配置。" : "此连接尚未适配设备控制。")
+                            Text("此连接尚未适配设备控制。")
                                 .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
                         Spacer()
-                        if device.hasSynapseWebFallback { SynapseWebLink() }
-                        else { Button("查看接口") { state.page = .information } }
+                        Button("查看接口") { state.page = .information }
                     }
                 }
             }

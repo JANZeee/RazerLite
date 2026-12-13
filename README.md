@@ -1,6 +1,8 @@
 # RazerLite（未完成）
 
-原生 SwiftUI 菜单栏应用，本地管理 macOS 上的雷蛇外设。当前为 **0.15.0 多设备总览与 DPI 草稿保护**。无需账号、云服务或第三方运行时。
+原生 SwiftUI 菜单栏应用，本地管理 macOS 上的雷蛇外设。当前为 **0.16.0 跨品牌键鼠发现与键盘灯光快捷键**。无需账号、云服务或第三方运行时。
+
+[长期目标与下一步](docs/NEXT_DEVELOPMENT_PLAN.md) · [本版验证记录](docs/PHASE016_EXTERNAL_INPUTS.md) · [独立 WebHID 开发工具](tools/webhid/README.md)
 
 | 范围 | 当前能力与验证边界 |
 | --- | --- |
@@ -9,8 +11,9 @@
 | 读取可靠性 | 断连、睡眠和取消使旧结果失效；底层返回前保留设备占用。独立电量查询清除旧电量来源，接口变化或响应身份不匹配明确失败，保留 DPI、充电状态及带时间的历史值。 |
 | 适配与诊断 | 每项分别展示代码实现、历史验证和本次结果；接口匹配条件与适配清单共用。目录区分 273 条上游参考、内置适配清单和[本机识别记录](docs/OBSERVED_MODELS.md)。工具栏和空设备页可打开“检查连接”，页面本身不查询设备。 |
 | 设备发现 | 枚举系统可见的 Razer HID、聚合接口、监听热插拔；USB VID `1532`，蓝牙侧 `068E` 仅接受 Bluetooth/BLE transport。未知 PID 正常展示；273 条型号目录仅供参考，不代表私有功能已支持。 |
+| 其他品牌键鼠 | 默认关闭。在「设置 → 通用」启用「显示其他品牌的外接键鼠」。USB 显示匹配的接口，蓝牙可按需尝试读取 macOS 系统电量。未开放厂商私有功能，尚待其他品牌真机验证。 |
 | Viper V4 Pro `1532:00E6` USB | 电量、X/Y DPI、全部 DPI 档位与配置回报率曾在本机读回；一次明确授权的第 3 档 2800/2800 写入已验证。充电查询已在本机返回“未充电”；充电中与状态切换待验收。不同固件与连接方式不自动继承兼容性。 |
-| Huntsman Signature Edition `1532:02D8` USB | 根据本机五个 HID 接口识别为一把键盘。仅显示系统属性，并提供手动打开[雷云网页版](https://synapse.razer.com/dashboard/)的外链。本地灯光、回报率和按键配置待适配。 |
+| Huntsman Signature Edition `1532:02D8` USB | 根据本机五个 HID 接口识别为一把键盘。在总览查看调光与灯效硬件快捷键，可手动打开[雷云网页版](https://synapse.razer.com/dashboard/)。应用内灯光、回报率和按键配置待适配。 |
 | BlackWidow V4 Low-profile TKL `1532:02D2` USB | 电量和充电为独立试验适配，模拟协议测试通过，真实 macOS 查询待验证。 |
 | Reclusa Mini 65% `1532:02F5` USB 接收器 | 亮度调节已在本机验证：安装版完成 100% → 50% 配置读回，独立 CLI 确认 raw 127；用户已确认实际灯光变化。0.13.0 改为实时滑块，合并连续请求并保留最终值；新增电量、充电及回报率查询，设置开放 125/250/500/1000 Hz。本机已只读取得 15% 电量、未充电及 1000 Hz 配置；回报率写入待真机验收。0% 关闭、断电保存和其他连接方式不继承支持。 |
 | 蓝牙系统电量 | 优先同节点 HID 属性，缺失时按地址、VID/PID 精确关联一次有时限的系统快照；`BSK MOBILE 068E:00D5` 曾读到 100%。显示系统缓存及应用取得时间，不保存地址或原始快照。 |
@@ -22,6 +25,8 @@
 | 尚未实现 | RGB 颜色与动态灯效、固件查询、按键映射、宏、板载档案和自动应用。 |
 
 发现服务、属性刷新和热插拔只读系统属性；菜单展开不查询设备。打开已适配键盘的总览或设置页，或 Viper 的性能页，会按需读取缺少的状态，并等待旧操作结束；没有后台电量轮询。查询只共享打开白名单中的控制接口。亮度拖动即应用，每次有限频、单次许可和读回；DPI 与回报率仍需明确确认。不独占外设、不捕获输入。
+
+0.16.0 通过 326 项 Swift 测试、8 项独立网页测试、13 项隔离安装测试和 CLI 被动枚举检查，见[本版验证记录](docs/PHASE016_EXTERNAL_INPUTS.md)。
 
 0.15.0 通过 318 项核心测试及 13 项隔离安装测试，见[多设备总览与验证记录](docs/PHASE015_DASHBOARD.md)。
 
@@ -35,7 +40,7 @@
 
 0.11.2 修正 Reclusa Mini 65% `1532:02F5 USB` 的键盘类型展示，并标注本机识别来源；不新增私有查询或控制能力。200 项测试通过，详见 [0.11.2 记录](docs/PHASE0112_RECLUSA_IDENTITY.md)。上一轮 Viper 回报率配置读回为 1000 Hz；设置仍待真机验收。回报率设置、运行与验证说明见 [0.11.1 记录](docs/PHASE0111_POLLING_CONTROL.md)。多档编辑、协议参考和后续基本功能优先级见 [0.11.0 记录](docs/PHASE011_DPI_STAGES.md)。界面与资源验收见 [0.10.3 记录](docs/PHASE0103_LIGHTWEIGHT.md)，电量流程见 [0.10.2 记录](docs/PHASE0102_BATTERY.md)，读取生命周期见 [0.10.1 记录](docs/PHASE0101_READ_LIFECYCLE.md)，适配清单与连接诊断见 [0.10.0 记录](docs/PHASE010_CAPABILITIES.md)。0.10.3 含无设备场景的 CPU、physical footprint 与唤醒计数短测，不代表长期运行或硬件负载表现。历史协议和功能说明见 [功能演进](docs/FEATURE_HISTORY.md)、[验证记录](docs/VALIDATION.md)。下一阶段见 [更新开发计划](docs/NEXT_DEVELOPMENT_PLAN.md)，包含雷云及开源项目对照、优先级和验收条件。
 
-没有外设时可运行 `./scripts/build-scenarios.sh`，打开 `build/RazerLite-Scenarios.app`。16 个场景替换所有设备服务（含键鼠同时连接、同型号鼠标、刷新失败与 Reclusa 灯光），档案保存在临时目录；界面设置使用独立的 `local.RazerLite.Scenarios.Preferences` 域，不影响正式版。所有模拟界面与诊断均标注来源，Release 不含场景实现。说明见 [离线场景](docs/PHASE09_OFFLINE_SCENARIOS.md)。
+没有外设时可运行 `./scripts/build-scenarios.sh`，打开 `build/RazerLite-Scenarios.app`。17 个场景替换所有设备服务（含跨品牌、键鼠同时连接、同型号鼠标、刷新失败与 Reclusa 灯光），档案保存在临时目录；界面设置使用独立的 `local.RazerLite.Scenarios.Preferences` 域，不影响正式版。所有模拟界面与诊断均标注来源，Release 不含场景实现。说明见 [离线场景](docs/PHASE09_OFFLINE_SCENARIOS.md)。
 
 ## 环境与运行
 
@@ -71,6 +76,9 @@ open build/RazerLite.app
 # 默认仅 Razer；stdout 为 JSON，stderr 为诊断耗时/事件。
 ./build/razerlite-probe > build/devices.json
 
+# 额外列出符合条件的其他品牌外接键鼠，不读取电量或输入。
+./build/razerlite-probe --include-inputs > build/inputs.json
+
 # 枚举所有系统可见 HID 接口（不读取输入）。
 ./build/razerlite-probe --all > build/all-hid.json
 
@@ -105,7 +113,7 @@ log show --last 10m --info --predicate 'subsystem == "local.RazerLite"'
 
 窗口工具栏“导出诊断”现使用应用内导出页：显示完整文件夹路径与文件名，默认 Downloads，可手动输入已有绝对目录或选择文件夹，点击“保存 JSON”后显示实际结果。采用排他创建，同名文件会明确拒绝，不会覆盖。Release 窗口已实际在 `/private/tmp` 保存并解析成功，也已验证重复保存不改变原文件。此前系统 NSSavePanel 的根因没有确认，当前流程已替代该失效入口；目录选择器和其他目标位置的系统权限仍需按环境验证。
 
-当前 JSON schema 11 保留系统、设备接口及各项读数，adapterManifests、adapterAssessments 与 connectionCheck 分别记录内置适配依据、逐设备实现/证据/会话状态和排查建议。能力会话新增可选 value / previous，并区分等待旧操作结束、读取取消；新增独立 batteryReadouts、keyboardBrightnessReadouts 和 brightnessWriteResults，旧导出缺少这些可选字段仍可解码。模拟模式有顶层 dataOrigin 标识；每个 assessment 也独立标识模拟来源，模拟成功不提升真机证据等级。失败分类区分超时、权限、无系统属性、设备拒绝、协议不匹配等。系统电量不导出蓝牙地址；configuredHertz 表明回报率是配置值。读取失败返回非零 CLI 退出码；设备在读取期间未变化时，仍输出错误和有效的部分值。默认不收集序列号或输入内容。USB 的 VersionNumber / bcdDevice 不当作真实固件版本。
+导出会包含设备名和制造商，分享前请检查个人信息。当前 JSON schema 11 保留系统、设备接口及各项读数，adapterManifests、adapterAssessments 与 connectionCheck 分别记录内置适配依据、逐设备实现/证据/会话状态和排查建议。能力会话新增可选 value / previous，并区分等待旧操作结束、读取取消；新增独立 batteryReadouts、keyboardBrightnessReadouts 和 brightnessWriteResults，旧导出缺少这些可选字段仍可解码。模拟模式有顶层 dataOrigin 标识；每个 assessment 也独立标识模拟来源，模拟成功不提升真机证据等级。失败分类区分超时、权限、无系统属性、设备拒绝、协议不匹配等。系统电量不导出蓝牙地址；configuredHertz 表明回报率是配置值。读取失败返回非零 CLI 退出码；设备在读取期间未变化时，仍输出错误和有效的部分值。默认不收集序列号或输入内容。USB 的 VersionNumber / bcdDevice 不当作真实固件版本。
 
 如列表为空，先确认 USB 接收器或蓝牙连接，再手动刷新，并用 `--all`、`hidutil list` 和 `ioreg` 交叉核对。当前版本不以“授予全部隐私权限”作为排障方法。接收器存在不保证无线外设在线。Razer/Synapse 驱动被观察到时，界面会提示，程序不会停止或卸载它们。
 

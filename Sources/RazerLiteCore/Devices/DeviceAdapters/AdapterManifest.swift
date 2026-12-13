@@ -71,7 +71,17 @@ public struct DeviceAdapterManifest: Codable, Equatable, Identifiable, Sendable 
     public let sources: [AdapterSource]
     public let features: [AdapterFeatureEvidence]
 
+    var usesSystemBattery: Bool {
+        id == DeviceReadBackend.macOSBluetoothBattery.rawValue || id == AdapterManifestCatalog.externalBluetooth.id
+    }
+
     public func matchesIdentity(_ device: DeviceInfo) -> Bool {
+        if id == AdapterManifestCatalog.externalBluetooth.id {
+            // One Bluetooth HID registry entry per target. No wildcard USB or private routes.
+            guard device.interfaces.count == 1, let item = device.interfaces.first,
+                  !item.isRazer, item.isExternalInput, let transport = item.transport else { return false }
+            return HIDInterface.bluetoothTransports.contains(transport)
+        }
         if id == "reclusa-mini65-usb-lighting" {
             return ReclusaLightingAdapter.controlInterface(in: device) != nil
         }
@@ -161,7 +171,16 @@ public enum AdapterManifestCatalog {
                         scope: "系统 HID 属性；电量缺失时按精确身份取得 macOS 蓝牙快照")],
         features: [feature("battery", .softwareTested, "系统属性与身份关联经过测试；是否发布电量由具体设备和 macOS 决定。", ["docs/SYSTEM_BATTERY.md"], samples: ["Tests/RazerLiteCoreTests/SystemBatteryTests.swift"])])
 
-    public static let all: [DeviceAdapterManifest] = [viper, keyboard, reclusaLighting, bluetooth]
+    public static let externalBluetooth = DeviceAdapterManifest(
+        id: "external-input-macos-battery", name: "通用蓝牙键鼠 · 系统电量", deviceKind: .unknown,
+        vendorIDs: [], productIDs: [], transports: HIDInterface.bluetoothTransports, transportPrefix: nil,
+        fingerprint: nil, firmwareScope: "限单个外接蓝牙键鼠 HID 接口，仅查看系统电量。",
+        sources: bluetooth.sources, features: [
+            feature("battery", .softwareTested, "仅在 macOS 提供可核对的电量时显示，未验证具体品牌或固件。",
+                    ["docs/SYSTEM_BATTERY.md"], samples: ["Tests/RazerLiteCoreTests/ExternalInputTests.swift"])
+        ])
+
+    public static let all: [DeviceAdapterManifest] = [viper, keyboard, reclusaLighting, bluetooth, externalBluetooth]
 
     public static func manifest(for device: DeviceInfo) -> DeviceAdapterManifest? {
         all.first { $0.matchesIdentity(device) }

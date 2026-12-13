@@ -10,18 +10,33 @@ public protocol HIDDiscovering: AnyObject {
     func stop()
 }
 
+@MainActor protocol ScopedHIDDiscovering: HIDDiscovering {
+    func setScope(_ scope: HIDDiscoveryScope)
+}
+
 /// Discovery only: no Open, GetReport, SetReport, seizure, or input callbacks.
 /// All callbacks run on the scheduled main run loop; stop unregisters them before release.
 @MainActor
-public final class HIDDiscovery: HIDDiscovering {
+public final class HIDDiscovery: ScopedHIDDiscovering {
     public var onChange: (([HIDInterface], String) -> Void)?
     public var onError: ((String) -> Void)?
-    private let razerOnly: Bool
+    private var scope: HIDDiscoveryScope
     private var manager: IOHIDManager?
     private var records: [UInt64: HIDInterface] = [:]
     private var deviceIDs: [IOHIDDevice: UInt64] = [:]
 
-    public init(razerOnly: Bool = true) { self.razerOnly = razerOnly }
+    public init(scope: HIDDiscoveryScope = .razer) { self.scope = scope }
+    public convenience init(razerOnly: Bool) { self.init(scope: razerOnly ? .razer : .all) }
+
+    func setScope(_ scope: HIDDiscoveryScope) {
+        guard scope != self.scope else { return }
+        self.scope = scope
+        guard manager != nil else { return }
+        // Replace just the IOKit subscription. Publish one complete snapshot, never
+        // a synthetic disconnect that would revoke unchanged Razer sessions.
+        stop()
+        start()
+    }
 
     isolated deinit { stop() }
 
@@ -29,13 +44,19 @@ public final class HIDDiscovery: HIDDiscovering {
         guard manager == nil else { return }
         let manager = IOHIDManagerCreate(kCFAllocatorDefault, IOHIDManagerOptions.independentDevices.rawValue)
         self.manager = manager
-        if razerOnly {
+        if scope != .all {
             // Bluetooth devices can publish Razer's SIG company identifier
             // instead of the USB VID. Filter transport after reading properties.
-            IOHIDManagerSetDeviceMatchingMultiple(manager, [
+            var matches = [
                 [kIOHIDVendorIDKey: 0x1532],
                 [kIOHIDVendorIDKey: 0x068E]
-            ] as CFArray)
+            ]
+            if scope == .includingExternalInputs {
+                for usage in [2, 6] {
+                    matches.append([kIOHIDDeviceUsagePageKey: 1, kIOHIDDeviceUsageKey: usage])
+                }
+            }
+            IOHIDManagerSetDeviceMatchingMultiple(manager, matches as CFArray)
         } else {
             IOHIDManagerSetDeviceMatching(manager, nil)
         }
@@ -64,7 +85,7 @@ public final class HIDDiscovery: HIDDiscovering {
         deviceIDs.removeAll(keepingCapacity: true)
         for device in devices {
             if let record = HIDPropertyReader.read(device) {
-                guard !razerOnly || record.isRazer else { continue }
+                guard scope.includes(record) else { continue }
                 records[record.id] = record
                 deviceIDs[device] = record.id
             } else { onError?("一个 HID 接口的属性已不可用；可能在枚举过程中断开。") }
@@ -85,17 +106,17 @@ public final class HIDDiscovery: HIDDiscovering {
     private func matched(_ device: IOHIDDevice, result: IOReturn) {
         guard result == kIOReturnSuccess else { onError?("HID 匹配失败：\(hexID(Int(UInt32(bitPattern: result)), width: 8))"); return }
         guard let record = HIDPropertyReader.read(device) else { onError?("无法读取新 HID 接口的属性。") ; return }
-        guard !razerOnly || record.isRazer else { return }
+        guard scope.includes(record) else { return }
         deviceIDs[device] = record.id
         guard records[record.id] != record else { return }
         records[record.id] = record
-        publish("接口接入：\(record.product) · \(record.id)")
+        publish("接口接入：\(hexID(record.vendorID))/\(hexID(record.productID)) · \(record.id)")
     }
 
     private func removed(_ device: IOHIDDevice, result: IOReturn) {
         if result != kIOReturnSuccess { onError?("HID 移除通知：\(hexID(Int(UInt32(bitPattern: result)), width: 8))") }
         guard let id = deviceIDs.removeValue(forKey: device), let record = records.removeValue(forKey: id) else { return }
-        publish("接口移除：\(record.product) · \(id)")
+        publish("接口移除：\(hexID(record.vendorID))/\(hexID(record.productID)) · \(id)")
     }
 
     private func publish(_ reason: String) { onChange?(records.values.sorted { $0.id < $1.id }, reason) }
